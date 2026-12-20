@@ -1,17 +1,17 @@
-# Laboratorio Codex · De una necesidad a una app
+# Laboratorio IA · Estudio editorial de El Salto Web
 
 [![MIT License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![NextJS](https://img.shields.io/badge/Built_with-NextJS-blue)
 ![OpenAI API](https://img.shields.io/badge/Powered_by-OpenAI_API-orange)
 
-Experimento en Next.js 15 que convierte una necesidad en un plan técnico para diseñar, crear, probar y entregar una aplicación con Codex. El resultado puede revisarse y publicarse en WordPress, y el repositorio mantiene los endpoints de ChatKit para embebidos opcionales.
+Experimento en Next.js 15 que convierte ideas sobre tecnología, IA y desarrollo web en artículos editables. Los visitantes pueden exportarlos o, cuando la publicación comunitaria está habilitada, firmarlos y enviarlos a una revisión automática antes de publicarlos en El Salto Web. Las rutas de ChatKit siguen disponibles para embebidos opcionales.
 
 ## Estado actual
-- La experiencia combina un criterio humano, seis escenarios de creación de aplicaciones y una necesidad concreta para preparar el briefing.
-- El resultado define alcance, arquitectura, contexto para Codex, fases de implementación, pruebas y puntos de revisión humana.
-- `/api/workflow` devuelve primero el plan editorial y genera después la portada WebP de `gpt-image-2`. Si la imagen falla y existe `UNSPLASH_ACCESS_KEY`, busca una fotografía coherente de respaldo con atribución.
+- La experiencia combina una idea propia, tres ejemplos iniciales o una ruleta con seis territorios editoriales.
+- El resultado es un borrador de artículo que puede editarse y revisarse. El texto se guarda localmente en el navegador; ni la portada ni las credenciales se guardan en el borrador local.
+- `/api/article-stream` genera el artículo en directo, y `/api/workflow` lo finaliza. La portada es opcional para visitantes y automática para editores. Se puede generar con `gpt-image-2` o buscar en Unsplash si está configurado.
 - La interfaz permite regenerar la portada, buscar una alternativa en Unsplash y revisar toda la pieza antes de decidir.
-- `/api/publish` solo se ejecuta después de la aprobación humana; permite guardar como borrador o publicar y coloca la portada dentro del contenido y como imagen destacada.
+- `/api/publish` está reservado a editores autenticados; permite guardar como borrador o publicar. `/api/community/publish` requiere aceptación explícita, moderación, revisión editorial y cupos de publicación.
 - Infraestructura ChatKit lista para usar el web component: `/api/create-session` genera el `client_secret`, `/api/chatkit-script` proxya `chatkit.js`, con el componente `components/ChatKitPanel.tsx` y la configuración base en `lib/config.ts`.
 - Las páginas `/docs` y `/flujo` explican cómo preparar encargos verificables y trabajar por fases con Codex.
 
@@ -55,6 +55,17 @@ Notas rápidas:
 1) Instala dependencias: `npm install`.
 2) Arranca en local: `npm run dev` y abre `http://localhost:3000`; selecciona un criterio, gira la ruleta y describe la aplicación que quieres construir con Codex.
 3) Build de producción: `npm run build`. Añade tu dominio al allowlist de OpenAI si vas a usar ChatKit en producción.
+
+## Medición de la activación (fase 1)
+
+1. Activa **Web Analytics** en el panel del proyecto de Vercel para medir visitas. El layout ya incluye su componente `Analytics`.
+2. En un plan Hobby deja `NEXT_PUBLIC_VERCEL_CUSTOM_EVENTS=off`. Por defecto, `/api/funnel` registra los eventos `ESW_FUNNEL` en los runtime logs; su retención depende del plan y no equivale a un historial durable.
+3. Para analizar un embudo de forma durable en Hobby, opcionalmente crea un proyecto EU de PostHog, revisa la información de privacidad/consentimiento aplicable al sitio y configura `FUNNEL_PROVIDER=posthog` y `FUNNEL_POSTHOG_PROJECT_TOKEN` (solo servidor). No se crea un proyecto ni se transmite información a PostHog hasta configurar el token. Alternativamente, con un plan de Vercel compatible, usa `NEXT_PUBLIC_VERCEL_CUSTOM_EVENTS=on` y reconstruye el despliegue. Usa `FUNNEL_PROVIDER=off` para deshabilitar los registros del endpoint.
+4. Construye el embudo `studio_view` → `article_started` → `article_generated` → `community_publish_attempt` → `community_publish_result` con `status=published`. Analiza también `article_failed`, `article_cancelled`, `example_selected`, `idea_started`/`idea_generated`, `cover_requested` y las exportaciones.
+
+Los eventos contienen valores de una lista cerrada (origen de la idea, estado y categoría de rechazo, no el motivo en texto libre). No incluyen argumentos escritos, artículos, nombres, enlaces, credenciales ni direcciones IP de los visitantes; el identificador aleatorio del embudo dura solo mientras la página está abierta. El seguimiento del embudo excluye a editores y respeta DNT/GPC; no es una medición de usuarios únicos entre recargas. Como cualquier telemetría de cliente, es orientativa y no una fuente de verdad contable. Las visitas de Vercel se miden por separado.
+
+Prueba los eventos con `npm run test:funnel` (Node 22+). No publiques nada en WordPress para probar el embudo: utiliza un entorno de prueba o respuestas simuladas.
 
 ## Flujo de generación y publicación
 - La UI envía primero el briefing con `action: "article"` a `/api/workflow?key=<PUBLIC_EXPERIMENT_KEY>`.

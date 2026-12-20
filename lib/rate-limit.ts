@@ -17,6 +17,7 @@ export const RATE_LIMITS = {
   login: { limit: 8, windowSeconds: 15 * 60 },
   community: { limit: 4, windowSeconds: 24 * 60 * 60 },
   communityPublish: { limit: 2, windowSeconds: 24 * 60 * 60 },
+  funnel: { limit: 90, windowSeconds: 60 },
 } satisfies Record<string, RateLimitRule>;
 
 export function clientIp(request: Request): string {

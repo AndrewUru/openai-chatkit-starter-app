@@ -1170,10 +1170,8 @@ button:focus-visible, a:focus-visible, textarea:focus-visible {
 
   .studio-wheel-panel { border-left: 0; border-bottom: 1px solid rgba(244,240,230,.12); }
 
-  /* On mobile the wheel leads: it's the quickest way in when there's no idea yet. */
-  .studio-wheel-panel {
-    order: -1;
-  }
+  /* On mobile, show the value proposition and first action before the wheel. */
+  .studio-wheel-panel { order: 0; border-top: 1px solid rgba(244,240,230,.12); }
 
   .studio-form-panel,
   .studio-wheel-panel {

@@ -13,7 +13,7 @@ export function isCommunityPublishingEnabled(): boolean {
 
 export type ReviewOutcome =
   | { approved: true }
-  | { approved: false; reasons: string[]; retryable?: boolean };
+  | { approved: false; reasons: string[]; retryable?: boolean; categories?: string[] };
 
 const BLOCKING_CATEGORIES = [
   "spam_o_promocion",
@@ -121,6 +121,7 @@ async function moderate(text: string): Promise<ReviewOutcome> {
     .map(([category]) => category);
   return {
     approved: false,
+    categories: ["moderacion"],
     reasons: [
       `El contenido no supera la moderación automática (${categories.join(", ") || "contenido no permitido"}).`,
     ],
@@ -163,6 +164,7 @@ async function editorialReview(input: {
   const reasons = review.problems.map((problem) => problem.explanation).filter(Boolean);
   return {
     approved: false,
+    categories: review.problems.map((problem) => problem.category),
     reasons: [review.messageForAuthor, ...reasons].filter(Boolean).slice(0, 4),
   };
 }

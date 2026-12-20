@@ -26,6 +26,8 @@ import {
   IDEA_TERRITORIES,
   type DiscoveredIdea,
 } from "@/lib/idea-discovery";
+import { captureFunnel } from "@/lib/funnel-client";
+import type { FunnelEvent } from "@/lib/funnel-events";
 
 const FutureWheelWebGL = dynamic(
   () =>
@@ -103,6 +105,12 @@ const EDITORIAL_FOCUSES: EditorialOption[] = [
   },
 ];
 
+// Funnel events carry no article text or author name; editor sessions stay out of the numbers.
+let isEditorSession: boolean | null = null;
+function trackStep(name: FunnelEvent, properties?: Record<string, string>) {
+  if (isEditorSession === false) captureFunnel(name, properties);
+}
+
 const PUBLIC_KEY =
   process.env.NEXT_PUBLIC_PUBLIC_EXPERIMENT_KEY ?? "demo2025";
 
@@ -139,7 +147,13 @@ function countWords(html: string): number {
     .filter(Boolean).length;
 }
 
-const HERO_WORDS = ["Empieza", "con", "una", "idea."];
+const HERO_WORDS = ["Crea", "tu", "siguiente", "artículo."];
+const QUICK_EXAMPLES = [
+  { id: "tutorial", label: "Un tutorial", topic: "Cómo crear una web rápida y accesible con HTML y CSS, con ejemplos prácticos." },
+  { id: "opinion", label: "Una reflexión", topic: "Qué tareas debería automatizar la IA y cuáles deberían seguir requiriendo criterio humano." },
+  { id: "project", label: "Un proyecto", topic: "Cómo presentar un proyecto de código abierto en GitHub: problema, solución, decisiones técnicas y aprendizajes." },
+] as const;
+const DRAFT_KEY = "esw:editorial-draft:v1";
 
 export function ArticleGenerator() {
   const [topic, setTopic] = useState("");
@@ -192,6 +206,10 @@ export function ArticleGenerator() {
   const [communityAccepted, setCommunityAccepted] = useState(false);
   const [communityState, setCommunityState] = useState<"idle" | "reviewing" | "rejected" | "error">("idle");
   const [communityReasons, setCommunityReasons] = useState<string[]>([]);
+  const [draftReady, setDraftReady] = useState(false);
+  const [draftSaved, setDraftSaved] = useState(false);
+  const [ideaSource, setIdeaSource] = useState<"manual" | "example" | "wheel">("manual");
+  const viewTrackedRef = useRef(false);
   const resultRef = useRef<HTMLElement>(null);
   const generationRef = useRef<HTMLElement>(null);
   const articleRef = useRef<HTMLDivElement>(null);
@@ -214,6 +232,38 @@ export function ArticleGenerator() {
     workflowAbortRef.current = null;
     setIsRefreshingCover(false);
   }, []);
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(DRAFT_KEY) ?? "null");
+      if (saved && typeof saved.topic === "string" && typeof saved.article === "string" &&
+          typeof saved.coverPrompt === "string") {
+        setTopic(saved.topic);
+        setArticle(saved.article);
+        setCoverPrompt(saved.coverPrompt);
+        if (saved.article) {
+          setState("success");
+          setResultMessage("Hemos recuperado el borrador guardado en este navegador.");
+        }
+        setDraftSaved(Boolean(saved.topic || saved.article));
+      }
+    } catch { /* Storage may be unavailable. */ }
+    setDraftReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!draftReady) return;
+    try {
+      if (publishState === "published" || (!topic && !article)) {
+        window.localStorage.removeItem(DRAFT_KEY);
+        setDraftSaved(false);
+      } else {
+        // Text only: no image payload, credentials, author name or acceptance.
+        window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ topic, article, coverPrompt }));
+        setDraftSaved(true);
+      }
+    } catch { setDraftSaved(false); }
+  }, [draftReady, topic, article, coverPrompt, publishState]);
 
   useEffect(
     () => () => {
@@ -372,8 +422,14 @@ export function ArticleGenerator() {
     fetch("/api/admin/session", { signal: controller.signal, cache: "no-store" })
       .then((response) => (response.ok ? response.json() : null))
       .then((data: { isEditor?: boolean; communityPublishing?: boolean } | null) => {
+        if (!data) return;
+        isEditorSession = Boolean(data.isEditor);
         setIsEditor(Boolean(data?.isEditor));
         setCommunityEnabled(Boolean(data?.communityPublishing));
+        if (!viewTrackedRef.current) {
+          viewTrackedRef.current = true;
+          trackStep("studio_view", { community: data.communityPublishing ? "available" : "unavailable" });
+        }
       })
       .catch(() => undefined);
     return () => controller.abort();
@@ -381,7 +437,7 @@ export function ArticleGenerator() {
 
   // Without a target the wheel picks at random; with one it lands on the chosen territory.
   const spinWheel = useCallback(async (targetIndex?: number) => {
-    if (isSpinning || isDiscoveringIdea) return;
+    if (isSpinning || isDiscoveringIdea || state === "loading" || state === "success") return;
 
     cancelActiveWorkflow();
     ideaAbortRef.current?.abort();
@@ -406,6 +462,7 @@ export function ArticleGenerator() {
     setState("idle");
     setError("");
     setWheelRotation((current) => current + 4 * 360 + landingDistance);
+    trackStep("idea_started");
 
     const prefersReducedMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
@@ -435,8 +492,10 @@ export function ArticleGenerator() {
 
       const idea = (await response.json()) as DiscoveredIdea;
       rememberSeenIdea(idea.title);
+      trackStep("idea_generated");
       setSelectedSurprise(idea);
       setTopic(idea.prompt);
+      setIdeaSource("wheel");
     } catch (ideaRequestError) {
       if (
         ideaRequestError instanceof DOMException &&
@@ -444,6 +503,7 @@ export function ArticleGenerator() {
       ) {
         return;
       }
+      trackStep("idea_failed");
       setIdeaError(
         ideaRequestError instanceof Error
           ? ideaRequestError.message
@@ -455,11 +515,12 @@ export function ArticleGenerator() {
         setIsDiscoveringIdea(false);
       }
     }
-  }, [cancelActiveWorkflow, isDiscoveringIdea, isSpinning, wheelRotation]);
+  }, [cancelActiveWorkflow, isDiscoveringIdea, isSpinning, state, wheelRotation]);
 
   const handleSubmit = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
+      if (state === "loading" || state === "success" || isDiscoveringIdea) return;
 
       const humanContribution = topic.trim();
       if (!humanContribution) {
@@ -467,6 +528,7 @@ export function ArticleGenerator() {
         setState("error");
         return;
       }
+      trackStep("article_started", { source: ideaSource });
 
       const creativeBrief = [
         `Idea aportada por la persona: ${humanContribution}.`,
@@ -514,6 +576,9 @@ export function ArticleGenerator() {
       setPublishTarget(null);
       setConfirmPublish(false);
       setPublishMessage("");
+      setCommunityAccepted(false);
+      setCommunityState("idle");
+      setCommunityReasons([]);
 
       try {
         const response = await fetch(
@@ -615,7 +680,12 @@ export function ArticleGenerator() {
             "El artículo está listo. La portada se está preparando por separado."
         );
         setState("success");
+        trackStep("article_generated");
 
+        if (!isEditor) {
+          setResultMessage("Tu borrador está listo. Puedes revisarlo, añadir una portada si quieres y publicarlo si está disponible.");
+          return;
+        }
         setIsRefreshingCover(true);
         try {
           const coverResponse = await fetch(
@@ -668,6 +738,7 @@ export function ArticleGenerator() {
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
+        trackStep("article_failed");
         setError(
           err instanceof Error
             ? err.message
@@ -680,12 +751,14 @@ export function ArticleGenerator() {
         }
       }
     },
-    [selectedContentType, selectedFocus, selectedSurprise, topic]
+    [selectedContentType, selectedFocus, selectedSurprise, topic, state, isDiscoveringIdea, ideaSource, isEditor]
   );
 
   const refreshCover = useCallback(
     async (source: "generated" | "unsplash") => {
       if (!coverPrompt || isRefreshingCover) return;
+      if (publishState === "published" || publishState === "publishing" || communityState === "reviewing") return;
+      trackStep("cover_requested", { source });
       const coverVariant =
         source === "generated"
           ? coverVariantRef.current + 1
@@ -729,6 +802,7 @@ export function ArticleGenerator() {
           throw new Error("La respuesta no incluyó una portada utilizable.");
         }
         setCover(data.cover);
+        trackStep("cover_generated", { source });
         setPublishState("idle");
         setPublishedLink(null);
         setPublishMessage("");
@@ -739,6 +813,7 @@ export function ArticleGenerator() {
         ) {
           return;
         }
+        trackStep("cover_failed", { source });
         setCoverError(
           coverRequestError instanceof Error
             ? coverRequestError.message
@@ -751,7 +826,7 @@ export function ArticleGenerator() {
         }
       }
     },
-    [coverPrompt, isRefreshingCover]
+    [coverPrompt, isRefreshingCover, publishState, communityState]
   );
 
   const publishPiece = useCallback(
@@ -804,6 +879,7 @@ export function ArticleGenerator() {
   );
 
   const cancelGeneration = useCallback(() => {
+    trackStep("article_cancelled");
     cancelActiveWorkflow();
     setLiveArticleHtml("");
     setLiveCoverDirection("");
@@ -817,12 +893,14 @@ export function ArticleGenerator() {
     try {
       await navigator.clipboard.writeText(article);
       setCopyState("copied");
+      trackStep("article_copied");
     } catch {
       setCopyState("error");
     }
   }, [article]);
 
   const downloadArticleHtml = useCallback(() => {
+    trackStep("article_downloaded");
     const title =
       article.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]*>/g, "").trim() ||
       "articulo";
@@ -863,6 +941,7 @@ ${article}
         });
         const data = (await response.json().catch(() => ({}))) as { error?: string };
         if (!response.ok) throw new Error(data.error || "No se pudo iniciar sesión.");
+        isEditorSession = true;
         setIsEditor(true);
         setShowEditorLogin(false);
         setEditorSecret("");
@@ -883,6 +962,7 @@ ${article}
     if (!article || !communityAccepted || isRefreshingCover || communityState === "reviewing") return;
     setCommunityState("reviewing");
     setCommunityReasons([]);
+    trackStep("community_publish_attempt");
     setCeremonyVariant("community");
     try {
       const response = await fetch(
@@ -901,8 +981,13 @@ ${article}
       const data = (await response.json().catch(() => ({}))) as {
         status?: string;
         reasons?: string[];
+        categories?: string[];
         post?: { link?: string };
       };
+      trackStep("community_publish_result", {
+        status: data.status ?? "error",
+        category: data.categories?.[0] ?? "",
+      });
       if (response.ok && data.status === "published") {
         setCommunityState("idle");
         setPublishedLink(data.post?.link ?? null);
@@ -916,6 +1001,7 @@ ${article}
         data.reasons?.length ? data.reasons : ["No se pudo publicar. Inténtalo más tarde."]
       );
     } catch {
+      trackStep("community_publish_result", { status: "network_error" });
       setCeremonyVariant(null);
       setCommunityState("error");
       setCommunityReasons(["No se pudo conectar con el servidor. Inténtalo de nuevo."]);
@@ -929,11 +1015,13 @@ ${article}
 
   const logoutEditor = useCallback(async () => {
     await fetch("/api/admin/session", { method: "DELETE" }).catch(() => undefined);
+    isEditorSession = false;
     setIsEditor(false);
     setConfirmPublish(false);
   }, []);
 
   const startOver = useCallback(() => {
+    if (publishState === "publishing" || communityState === "reviewing") return;
     if (
       publishState !== "published" &&
       !window.confirm(
@@ -943,8 +1031,13 @@ ${article}
       return;
     }
     cancelActiveWorkflow();
+    ideaAbortRef.current?.abort();
+    ideaAbortRef.current = null;
+    setIsDiscoveringIdea(false);
+    setIsSpinning(false);
     setSelectedSurprise(null);
     setTopic("");
+    setIdeaSource("manual");
     setArticle("");
     setLiveArticleHtml("");
     setLiveCoverDirection("");
@@ -964,7 +1057,7 @@ ${article}
     document
       .getElementById("experiencia")
       ?.scrollIntoView({ behavior: "smooth" });
-  }, [cancelActiveWorkflow, publishState]);
+  }, [cancelActiveWorkflow, publishState, communityState]);
 
   const coverPreviewUrl =
     cover?.source === "generated"
@@ -1092,18 +1185,18 @@ ${article}
                     </Fragment>
                   ))}
                 </h1>
-                <p className="mt-5 max-w-xl text-base leading-relaxed text-white/55">
-                  Escríbela tú o deja que la ruleta encuentre un ángulo editorial
-                  y lo coloque aquí.
+                <p className="mt-4 max-w-xl text-base leading-relaxed text-white/75">
+                  Escribe una idea sobre tecnología, IA o desarrollo web y conviértela en un artículo editable con IA.
+                  {communityEnabled ? " Puedes publicarlo con tu nombre o alias en El Salto Web, tras una revisión automática." : " Puedes copiarlo o descargarlo para tu blog."}
                 </p>
               </div>
 
-              <form onSubmit={handleSubmit} className="mt-10 flex flex-1 flex-col">
+              <form onSubmit={handleSubmit} className="mt-6 flex flex-1 flex-col">
                 <label
                   htmlFor="editorial-idea"
                   className="text-xs font-black uppercase tracking-[.16em]"
                 >
-                  Tu idea
+                  ¿Sobre qué quieres escribir?
                 </label>
                 <div className="studio-textarea-wrap crop-marks mt-3">
                   <textarea
@@ -1111,6 +1204,7 @@ ${article}
                     value={topic}
                     onChange={(event) => {
                       setTopic(event.target.value);
+                      setIdeaSource("manual");
                       setError("");
                     }}
                     onKeyDown={(event) => {
@@ -1119,9 +1213,9 @@ ${article}
                         event.currentTarget.form?.requestSubmit();
                       }
                     }}
-                    placeholder="¿Sobre qué quieres escribir?"
-                    disabled={state === "loading" || isRefreshingCover}
-                    rows={5}
+                    placeholder="Ej. Qué he aprendido creando mi primera web con React…"
+                    disabled={state === "loading" || state === "success" || isDiscoveringIdea || isRefreshingCover}
+                    rows={4}
                     required
                     className="studio-textarea"
                   />
@@ -1130,6 +1224,23 @@ ${article}
                   </span>
                 </div>
 
+                {state !== "success" ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Ideas para empezar">
+                    <span className="text-xs text-white/60">Prueba una idea:</span>
+                    {QUICK_EXAMPLES.map((example) => (
+                      <button key={example.id} type="button" className="editorial-option"
+                        disabled={state === "loading" || isDiscoveringIdea}
+                        onClick={() => {
+                          setSelectedSurprise(null);
+                          setTopic(example.topic);
+                          setIdeaSource("example");
+                          setError("");
+                          trackStep("example_selected", { example: example.id });
+                        }}>{example.label}</button>
+                    ))}
+                  </div>
+                ) : null}
+
                 {selectedSurprise ? (
                   <div className="mt-3 flex items-center justify-between gap-4 border-l-2 border-[#4468ff] pl-3 text-xs">
                     <p className="font-semibold">
@@ -1137,9 +1248,11 @@ ${article}
                     </p>
                     <button
                       type="button"
+                      disabled={state === "loading" || state === "success"}
                       onClick={() => {
                         setSelectedSurprise(null);
                         setTopic("");
+                        setIdeaSource("manual");
                       }}
                       className="font-bold text-white/45 transition hover:text-white"
                     >
@@ -1152,11 +1265,12 @@ ${article}
                   <button
                     type="button"
                     onClick={() => setShowDirection((current) => !current)}
+                    disabled={state === "loading" || state === "success"}
                     aria-expanded={showDirection}
                     aria-controls="editorial-direction"
                     className="flex w-full items-center justify-between text-left text-xs font-black uppercase tracking-[.14em]"
                   >
-                    Afinar formato y tono
+                    Formato y tono (opcional)
                     <span className="flex items-center gap-3">
                       <span className="font-mono text-[.65rem] font-normal normal-case tracking-normal text-white/50">
                         {directionSummary}
@@ -1225,20 +1339,28 @@ ${article}
                 </div>
 
                 <div className="mt-auto pt-8">
-                  <button
+                  {state === "success" ? (
+                    <button type="button" className="studio-create-button"
+                      onClick={isPublished ? startOver : () => resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+                      <span>{isPublished ? "Crear otro artículo" : "Continuar con mi borrador"}</span><span aria-hidden="true">→</span>
+                    </button>
+                  ) : <button
                     type="submit"
                     disabled={state === "loading" || isDiscoveringIdea || isRefreshingCover || !topic.trim()}
                     className="studio-create-button"
                   >
-                    <span>{state === "loading" ? "Creando…" : "Crear publicación"}</span>
+                    <span>{state === "loading" ? "Creando…" : "Crear mi borrador con IA"}</span>
                     <span aria-hidden="true" className="text-xl">→</span>
-                  </button>
+                  </button>}
                   <p className="mt-3 text-center text-xs text-white/45">
-                    Se genera un borrador. Nada se publica sin tu confirmación.
+                    Sin registro. Nada se publica sin tu confirmación.
                     <span className="hidden sm:inline">
                       {" "}· <kbd className="font-mono">Ctrl</kbd> + <kbd className="font-mono">Enter</kbd> para crear
                     </span>
                   </p>
+                  {draftSaved && !isPublished ? (
+                    <p className="mt-2 text-center text-xs text-white/50">Texto guardado en este navegador. <button type="button" className="underline" disabled={publishState === "publishing" || communityState === "reviewing"} onClick={startOver}>Borrar borrador</button></p>
+                  ) : null}
                   {state === "error" ? (
                     <p ref={errorRef} role="alert" className="mt-4 border-l-4 border-[#ff5c35] pl-4 text-sm font-semibold">
                       {error}
@@ -1261,7 +1383,7 @@ ${article}
               <div className="w-full">
                 <p className="step-label text-[#d7ff52]">¿Sin idea?</p>
                 <h2 className="mt-3 font-serif text-4xl leading-none tracking-[-.045em] sm:text-5xl">
-                  Gira o elige un número.
+                  Encuentra una idea.
                 </h2>
                 <p className="mt-4 max-w-md text-sm leading-relaxed text-white/55">
                   Cada número es un <strong className="font-semibold text-white/85">tipo de pieza</strong>.
@@ -1279,12 +1401,12 @@ ${article}
                     spinning={isSpinning}
                     highlight={isSpinning ? null : previewTerritory ?? landedTerritory}
                     onSelect={(index) => void spinWheel(index)}
-                    disabled={isSpinning || isDiscoveringIdea}
+                    disabled={isSpinning || isDiscoveringIdea || state === "success" || state === "loading"}
                   />
                   <button
                     type="button"
                     onClick={() => void spinWheel()}
-                    disabled={isSpinning || isDiscoveringIdea}
+                    disabled={isSpinning || isDiscoveringIdea || state === "success" || state === "loading"}
                     className="wheel-trigger"
                     aria-label="Girar la ruleta al azar y buscar una idea editorial nueva"
                   >
@@ -1389,7 +1511,7 @@ ${article}
                 role="group"
                 aria-labelledby="territory-picker-label"
                 className="territory-picker"
-                data-disabled={isSpinning || isDiscoveringIdea}
+                data-disabled={isSpinning || isDiscoveringIdea || state === "success" || state === "loading"}
               >
                 <p
                   id="territory-picker-label"
@@ -1403,7 +1525,7 @@ ${article}
                       key={territory.id}
                       type="button"
                       onClick={() => void spinWheel(index)}
-                      disabled={isSpinning || isDiscoveringIdea}
+                      disabled={isSpinning || isDiscoveringIdea || state === "success" || state === "loading"}
                       onPointerEnter={() => setPreviewTerritory(index)}
                       onPointerLeave={() => setPreviewTerritory(null)}
                       onFocus={() => setPreviewTerritory(index)}
@@ -1597,11 +1719,10 @@ ${article}
                   <div>
                     <p className="step-label text-[#ff5c35]">La portada</p>
                     <h3 className="mt-3 font-serif text-4xl tracking-[-0.04em] sm:text-5xl">
-                      Un thumbnail hecho para destacar.
+                     Añade una portada si quieres.
                     </h3>
                     <p className="mt-3 max-w-2xl text-sm leading-relaxed text-white/55">
-                      Titular integrado, composición adaptable a redes y una
-                      dirección techy distinta en cada variación.
+                       La portada es opcional: puedes publicar o exportar el artículo sin imagen.
                     </p>
                   </div>
                   {cover?.source === "unsplash" ? (
@@ -1628,7 +1749,7 @@ ${article}
                   ) : null}
                 </div>
 
-                <div className="crop-marks">
+                {coverPreviewUrl || isRefreshingCover || cover?.source === "none" ? <div className="crop-marks">
                 <div className="cover-frame">
                   {coverPreviewUrl ? (
                     <Image
@@ -1695,22 +1816,21 @@ ${article}
                     </div>
                   ) : null}
                 </div>
-
-                </div>
+                </div> : null}
 
                 <div className="mt-5 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     onClick={() => refreshCover("generated")}
-                    disabled={isRefreshingCover}
+                    disabled={isRefreshingCover || isPublished || communityState === "reviewing" || publishState === "publishing"}
                     className="cover-action"
                   >
-                    Otra versión techy <span aria-hidden="true">↻</span>
+                    {cover ? "Otra versión" : "Generar portada con IA"} <span aria-hidden="true">↻</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => refreshCover("unsplash")}
-                    disabled={isRefreshingCover}
+                    disabled={isRefreshingCover || isPublished || communityState === "reviewing" || publishState === "publishing"}
                     className="cover-action"
                   >
                     Buscar fotografía <span aria-hidden="true">⌕</span>
@@ -1718,6 +1838,9 @@ ${article}
                   <p className="text-xs text-white/50">
                     Tú eliges. Nada se publica hasta que lo confirmes.
                   </p>
+                  {isRefreshingCover && !isEditor ? (
+                    <button type="button" className="cover-action" onClick={cancelActiveWorkflow}>Continuar sin esperar la portada</button>
+                  ) : null}
                 </div>
                 {coverError ? (
                   <p role="alert" className="mt-4 border-l-4 border-[#ff5c35] pl-4 text-sm font-semibold">
@@ -1731,7 +1854,7 @@ ${article}
                   html={article}
                   onChange={setArticle}
                   apiKey={PUBLIC_KEY}
-                  disabled={publishState === "publishing" || isPublished}
+                  disabled={publishState === "publishing" || communityState === "reviewing" || isPublished}
                   storyRef={articleRef}
                 />
               </div>
@@ -1744,23 +1867,27 @@ ${article}
                 <div className="grid gap-8 md:grid-cols-[1fr_auto] md:items-end">
                   <div>
                     <p className="step-label text-[#d7ff52]">
-                      04 / {isEditor ? "A la rotativa" : "Llévatelo"}
+                      04 / {isEditor ? "A la rotativa" : communityEnabled ? "Publícalo" : "Llévatelo"}
                     </p>
                     <h3 className="mt-4 max-w-2xl font-serif text-4xl leading-none tracking-[-0.04em] sm:text-5xl">
                       {isEditor
                         ? "La última palabra sigue siendo humana."
+                        : communityEnabled
+                        ? "Publícalo en El Salto Web."
                         : "Tu artículo, listo para tu web."}
                     </h3>
                     <p className="mt-4 max-w-xl text-sm leading-relaxed text-white/55">
                       {isEditor
                         ? "Guarda un borrador para revisarlo con calma o publícalo ahora con la portada elegida."
+                        : communityEnabled
+                        ? "Fírmalo y publícalo hoy mismo. Una revisión automática lo comprueba al momento y, si algo no encaja, te dice qué cambiar."
                         : "Copia el HTML con sus estilos y pégalo en tu blog (en WordPress, en un bloque «HTML personalizado»), o descárgalo como página."}
                     </p>
                     <p className="mt-3 max-w-xl text-xs leading-relaxed text-white/45">
                       {isEditor
                         ? "Nada se enviará a WordPress hasta que elijas una de estas opciones."
                         : communityEnabled
-                        ? "También puedes publicarlo en El Salto Web: lo revisamos automáticamente al momento."
+                        ? "¿Prefieres tu propia web? Copia el HTML y pégalo en un bloque «HTML personalizado», o descárgalo como página."
                         : "La publicación en El Salto Web está reservada al equipo editorial."}
                     </p>
                   </div>
@@ -1785,7 +1912,7 @@ ${article}
                       <button
                         type="button"
                         onClick={copyArticleHtml}
-                        className="publish-primary"
+                        className={communityEnabled ? "publish-secondary" : "publish-primary"}
                       >
                         {copyState === "copied"
                           ? "Copiado ✓"
@@ -2046,6 +2173,8 @@ ${article}
                   ? publishMessage
                   : isEditor
                   ? "Borrador listo · aún no enviado a WordPress"
+                  : communityEnabled
+                  ? "Artículo listo · publícalo o llévatelo"
                   : "Artículo listo · cópialo o descárgalo"}
               </p>
               <div className="flex flex-1 items-center justify-end gap-2 sm:flex-none">
