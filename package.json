@@ -6,11 +6,13 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:funnel": "node --experimental-strip-types --test tests/funnel-events.test.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.49",
     "@openai/chatkit-react": ">=1.1.1 <2.0.0",
+    "@vercel/analytics": "^2.0.1",
     "ai": "^7.0.82",
     "next": "^15.5.4",
     "react": "19.2.8",
