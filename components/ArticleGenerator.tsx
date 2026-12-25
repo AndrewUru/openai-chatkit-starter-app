@@ -28,7 +28,8 @@ import {
   IDEA_TWISTS,
   type DiscoveredIdea,
 } from "@/lib/idea-discovery";
-import { track } from "@vercel/analytics";
+import { captureFunnel } from "@/lib/funnel-client";
+import type { FunnelEvent } from "@/lib/funnel-events";
 
 type WorkflowState = "idle" | "loading" | "success" | "error";
 type PublishState = "idle" | "publishing" | "published" | "error";
@@ -97,9 +98,9 @@ const EDITORIAL_FOCUSES: EditorialOption[] = [
 ];
 
 // Funnel events carry no article text or author name; editor sessions stay out of the numbers.
-let isEditorSession = false;
-function trackStep(name: string, properties?: Record<string, string>) {
-  if (!isEditorSession) track(name, properties);
+let isEditorSession: boolean | null = null;
+function trackStep(name: FunnelEvent, properties?: Record<string, string>) {
+  if (isEditorSession === false) captureFunnel(name, properties);
 }
 
 const PUBLIC_KEY =
@@ -137,6 +138,8 @@ function countWords(html: string): number {
     .split(/\s+/)
     .filter(Boolean).length;
 }
+
+const DRAFT_KEY = "esw:editorial-draft:v1";
 
 export function ArticleGenerator() {
   const [topic, setTopic] = useState("");
@@ -194,7 +197,13 @@ export function ArticleGenerator() {
   const [communityAccepted, setCommunityAccepted] = useState(false);
   const [communityState, setCommunityState] = useState<"idle" | "reviewing" | "rejected" | "error">("idle");
   const [communityReasons, setCommunityReasons] = useState<string[]>([]);
+  const [draftReady, setDraftReady] = useState(false);
+  const [draftSaved, setDraftSaved] = useState(false);
+  const [ideaSource, setIdeaSource] = useState<"manual" | "example" | "wheel">("manual");
+  const viewTrackedRef = useRef(false);
   const resultRef = useRef<HTMLElement>(null);
+  // Set when the panel reopens from a saved draft: loading the page must not scroll it.
+  const skipPanelScrollRef = useRef(false);
   const playRef = useRef<HTMLElement>(null);
   const generationRef = useRef<HTMLElement>(null);
   const articleRef = useRef<HTMLDivElement>(null);
@@ -217,6 +226,42 @@ export function ArticleGenerator() {
     workflowAbortRef.current = null;
     setIsRefreshingCover(false);
   }, []);
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(DRAFT_KEY) ?? "null");
+      if (saved && typeof saved.topic === "string" && typeof saved.article === "string" &&
+          typeof saved.coverPrompt === "string") {
+        setTopic(saved.topic);
+        if (saved.topic) {
+          skipPanelScrollRef.current = true;
+          setIsWritingOwn(true);
+        }
+        setArticle(saved.article);
+        setCoverPrompt(saved.coverPrompt);
+        if (saved.article) {
+          setState("success");
+          setResultMessage("Hemos recuperado el borrador guardado en este navegador.");
+        }
+        setDraftSaved(Boolean(saved.topic || saved.article));
+      }
+    } catch { /* Storage may be unavailable. */ }
+    setDraftReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!draftReady) return;
+    try {
+      if (publishState === "published" || (!topic && !article)) {
+        window.localStorage.removeItem(DRAFT_KEY);
+        setDraftSaved(false);
+      } else {
+        // Text only: no image payload, credentials, author name or acceptance.
+        window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ topic, article, coverPrompt }));
+        setDraftSaved(true);
+      }
+    } catch { setDraftSaved(false); }
+  }, [draftReady, topic, article, coverPrompt, publishState]);
 
   useEffect(
     () => () => {
@@ -375,9 +420,14 @@ export function ArticleGenerator() {
     fetch("/api/admin/session", { signal: controller.signal, cache: "no-store" })
       .then((response) => (response.ok ? response.json() : null))
       .then((data: { isEditor?: boolean; communityPublishing?: boolean } | null) => {
-        isEditorSession = Boolean(data?.isEditor);
+        if (!data) return;
+        isEditorSession = Boolean(data.isEditor);
         setIsEditor(Boolean(data?.isEditor));
         setCommunityEnabled(Boolean(data?.communityPublishing));
+        if (!viewTrackedRef.current) {
+          viewTrackedRef.current = true;
+          trackStep("studio_view", { community: data.communityPublishing ? "available" : "unavailable" });
+        }
       })
       .catch(() => undefined);
     return () => controller.abort();
@@ -390,7 +440,12 @@ export function ArticleGenerator() {
 
   // The panel mounts with the idea (or with the visitor's own one): bring it into view.
   useEffect(() => {
-    if (selectedSurprise || isWritingOwn) showPlayPanel();
+    if (!selectedSurprise && !isWritingOwn) return;
+    if (skipPanelScrollRef.current) {
+      skipPanelScrollRef.current = false;
+      return;
+    }
+    showPlayPanel();
   }, [selectedSurprise, isWritingOwn, showPlayPanel]);
 
   const writeOwnIdea = useCallback(() => {
@@ -398,6 +453,7 @@ export function ArticleGenerator() {
       setSelectedSurprise(null);
       setTopic("");
       setAnswers([]);
+      setIdeaSource("manual");
     }
     setState((current) => (current === "error" ? "idle" : current));
     setError("");
@@ -406,7 +462,8 @@ export function ArticleGenerator() {
   }, [selectedSurprise, showPlayPanel]);
 
   const spinWheel = useCallback(async () => {
-    if (isSpinning || isDiscoveringIdea) return;
+    // A finished draft is never thrown away by a stray spin.
+    if (isSpinning || isDiscoveringIdea || state === "loading" || state === "success") return;
 
     cancelActiveWorkflow();
     ideaAbortRef.current?.abort();
@@ -440,6 +497,7 @@ export function ArticleGenerator() {
       const backwards = (((current - target) % 360) + 360) % 360;
       return current - 4 * 360 - backwards;
     });
+    trackStep("idea_started", { territory: territory.id, twist: twist.id });
 
     const prefersReducedMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
@@ -478,6 +536,7 @@ export function ArticleGenerator() {
       trackStep("idea_generated", { territory: territory.id, twist: twist.id });
       setSelectedSurprise(idea);
       setTopic(idea.prompt);
+      setIdeaSource("wheel");
     } catch (ideaRequestError) {
       if (
         ideaRequestError instanceof DOMException &&
@@ -485,6 +544,7 @@ export function ArticleGenerator() {
       ) {
         return;
       }
+      trackStep("idea_failed");
       setIdeaError(
         ideaRequestError instanceof Error
           ? ideaRequestError.message
@@ -503,12 +563,14 @@ export function ArticleGenerator() {
     isSpinning,
     pinnedTerritory,
     pinnedTwist,
+    state,
     wheelRotation,
   ]);
 
   const handleSubmit = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
+      if (state === "loading" || state === "success" || isDiscoveringIdea) return;
 
       const humanContribution = topic.trim();
       if (!humanContribution) {
@@ -516,6 +578,7 @@ export function ArticleGenerator() {
         setState("error");
         return;
       }
+      trackStep("article_started", { source: ideaSource });
 
       const twist = selectedSurprise
         ? findIdeaTwist(selectedSurprise.twistId)
@@ -582,6 +645,9 @@ export function ArticleGenerator() {
       setPublishTarget(null);
       setConfirmPublish(false);
       setPublishMessage("");
+      setCommunityAccepted(false);
+      setCommunityState("idle");
+      setCommunityReasons([]);
 
       try {
         const response = await fetch(
@@ -688,6 +754,10 @@ export function ArticleGenerator() {
           answers: String(answeredQuestions.length),
         });
 
+        if (!isEditor) {
+          setResultMessage("Tu borrador está listo. Puedes revisarlo, añadir una portada si quieres y publicarlo si está disponible.");
+          return;
+        }
         setIsRefreshingCover(true);
         try {
           const coverResponse = await fetch(
@@ -740,6 +810,7 @@ export function ArticleGenerator() {
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
+        trackStep("article_failed");
         setError(
           err instanceof Error
             ? err.message
@@ -752,12 +823,25 @@ export function ArticleGenerator() {
         }
       }
     },
-    [answers, pinnedTwist, selectedContentType, selectedFocus, selectedSurprise, topic]
+    [
+      answers,
+      ideaSource,
+      isDiscoveringIdea,
+      isEditor,
+      pinnedTwist,
+      selectedContentType,
+      selectedFocus,
+      selectedSurprise,
+      state,
+      topic,
+    ]
   );
 
   const refreshCover = useCallback(
     async (source: "generated" | "unsplash") => {
       if (!coverPrompt || isRefreshingCover) return;
+      if (publishState === "published" || publishState === "publishing" || communityState === "reviewing") return;
+      trackStep("cover_requested", { source });
       const coverVariant =
         source === "generated"
           ? coverVariantRef.current + 1
@@ -801,6 +885,7 @@ export function ArticleGenerator() {
           throw new Error("La respuesta no incluyó una portada utilizable.");
         }
         setCover(data.cover);
+        trackStep("cover_generated", { source });
         setPublishState("idle");
         setPublishedLink(null);
         setPublishMessage("");
@@ -811,6 +896,7 @@ export function ArticleGenerator() {
         ) {
           return;
         }
+        trackStep("cover_failed", { source });
         setCoverError(
           coverRequestError instanceof Error
             ? coverRequestError.message
@@ -823,7 +909,7 @@ export function ArticleGenerator() {
         }
       }
     },
-    [coverPrompt, isRefreshingCover]
+    [coverPrompt, isRefreshingCover, publishState, communityState]
   );
 
   const publishPiece = useCallback(
@@ -876,6 +962,7 @@ export function ArticleGenerator() {
   );
 
   const cancelGeneration = useCallback(() => {
+    trackStep("article_cancelled");
     cancelActiveWorkflow();
     setLiveArticleHtml("");
     setLiveCoverDirection("");
@@ -935,6 +1022,7 @@ ${article}
         });
         const data = (await response.json().catch(() => ({}))) as { error?: string };
         if (!response.ok) throw new Error(data.error || "No se pudo iniciar sesión.");
+        isEditorSession = true;
         setIsEditor(true);
         setShowEditorLogin(false);
         setEditorSecret("");
@@ -979,7 +1067,7 @@ ${article}
       };
       trackStep("community_publish_result", {
         status: data.status ?? "error",
-        categories: (data.categories ?? []).join(",").slice(0, 200),
+        category: data.categories?.[0] ?? "",
       });
       if (response.ok && data.status === "published") {
         setCommunityState("idle");
@@ -994,7 +1082,7 @@ ${article}
         data.reasons?.length ? data.reasons : ["No se pudo publicar. Inténtalo más tarde."]
       );
     } catch {
-      trackStep("community_publish_result", { status: "network_error", categories: "" });
+      trackStep("community_publish_result", { status: "network_error" });
       setCeremonyVariant(null);
       setCommunityState("error");
       setCommunityReasons(["No se pudo conectar con el servidor. Inténtalo de nuevo."]);
@@ -1008,11 +1096,13 @@ ${article}
 
   const logoutEditor = useCallback(async () => {
     await fetch("/api/admin/session", { method: "DELETE" }).catch(() => undefined);
+    isEditorSession = false;
     setIsEditor(false);
     setConfirmPublish(false);
   }, []);
 
   const startOver = useCallback(() => {
+    if (publishState === "publishing" || communityState === "reviewing") return;
     if (
       publishState !== "published" &&
       !window.confirm(
@@ -1022,6 +1112,10 @@ ${article}
       return;
     }
     cancelActiveWorkflow();
+    ideaAbortRef.current?.abort();
+    ideaAbortRef.current = null;
+    setIsDiscoveringIdea(false);
+    setIsSpinning(false);
     setSelectedSurprise(null);
     setIsWritingOwn(false);
     setAnswers([]);
@@ -1029,6 +1123,7 @@ ${article}
     setLandedTerritory(null);
     setLandedTwist(null);
     setTopic("");
+    setIdeaSource("manual");
     setArticle("");
     setLiveArticleHtml("");
     setLiveCoverDirection("");
@@ -1048,7 +1143,7 @@ ${article}
     document
       .getElementById("experiencia")
       ?.scrollIntoView({ behavior: "smooth" });
-  }, [cancelActiveWorkflow, publishState]);
+  }, [cancelActiveWorkflow, publishState, communityState]);
 
   const coverPreviewUrl =
     cover?.source === "generated"
@@ -1101,6 +1196,10 @@ ${article}
     topic.trim();
 
   const isPublished = publishState === "published";
+  const continueDraft = () => {
+    if (isPublished) startOver();
+    else resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   const publishLocked =
     isRefreshingCover || publishState === "publishing" || isPublished;
 
@@ -1171,6 +1270,10 @@ ${article}
             error={ideaError}
             ideaTitle={selectedSurprise?.title ?? null}
             onShowIdea={showPlayPanel}
+            communityEnabled={communityEnabled}
+            locked={state === "loading" || state === "success"}
+            finished={state === "success" ? (isPublished ? "published" : "draft") : null}
+            onContinue={continueDraft}
           />
 
           {selectedSurprise || isWritingOwn ? (
@@ -1181,6 +1284,7 @@ ${article}
               topic={topic}
               onTopicChange={(value) => {
                 setTopic(value);
+                if (!selectedSurprise) setIdeaSource("manual");
                 setError("");
               }}
               answers={answers}
@@ -1197,8 +1301,21 @@ ${article}
                 document.getElementById("ruleta")?.scrollIntoView({ behavior: "smooth" });
                 void spinWheel();
               }}
-              disabled={state === "loading" || isDiscoveringIdea || isRefreshingCover}
+              disabled={
+                state === "loading" || state === "success" || isDiscoveringIdea || isRefreshingCover
+              }
               creating={state === "loading"}
+              finished={state === "success" ? (isPublished ? "published" : "draft") : null}
+              onContinue={continueDraft}
+              onExample={(example) => {
+                setTopic(example.topic);
+                setIdeaSource("example");
+                setError("");
+                trackStep("example_selected", { example: example.id });
+              }}
+              draftSaved={draftSaved && !isPublished}
+              onDeleteDraft={startOver}
+              deleteDisabled={publishState === "publishing" || communityState === "reviewing"}
               directionSummary={directionSummary}
               direction={
                 <>
@@ -1440,11 +1557,10 @@ ${article}
                   <div>
                     <p className="step-label text-[#ff5c35]">La portada</p>
                     <h3 className="mt-3 font-serif text-4xl tracking-[-0.04em] sm:text-5xl">
-                      Un thumbnail hecho para destacar.
+                     Añade una portada si quieres.
                     </h3>
                     <p className="mt-3 max-w-2xl text-sm leading-relaxed text-white/55">
-                      Titular integrado, composición adaptable a redes y una
-                      dirección techy distinta en cada variación.
+                       La portada es opcional: puedes publicar o exportar el artículo sin imagen.
                     </p>
                   </div>
                   {cover?.source === "unsplash" ? (
@@ -1471,7 +1587,7 @@ ${article}
                   ) : null}
                 </div>
 
-                <div className="crop-marks">
+                {coverPreviewUrl || isRefreshingCover || cover?.source === "none" ? <div className="crop-marks">
                 <div className="cover-frame">
                   {coverPreviewUrl ? (
                     <Image
@@ -1538,22 +1654,21 @@ ${article}
                     </div>
                   ) : null}
                 </div>
-
-                </div>
+                </div> : null}
 
                 <div className="mt-5 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     onClick={() => refreshCover("generated")}
-                    disabled={isRefreshingCover}
+                    disabled={isRefreshingCover || isPublished || communityState === "reviewing" || publishState === "publishing"}
                     className="cover-action"
                   >
-                    Otra versión techy <span aria-hidden="true">↻</span>
+                    {cover ? "Otra versión" : "Generar portada con IA"} <span aria-hidden="true">↻</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => refreshCover("unsplash")}
-                    disabled={isRefreshingCover}
+                    disabled={isRefreshingCover || isPublished || communityState === "reviewing" || publishState === "publishing"}
                     className="cover-action"
                   >
                     Buscar fotografía <span aria-hidden="true">⌕</span>
@@ -1561,6 +1676,9 @@ ${article}
                   <p className="text-xs text-white/50">
                     Tú eliges. Nada se publica hasta que lo confirmes.
                   </p>
+                  {isRefreshingCover && !isEditor ? (
+                    <button type="button" className="cover-action" onClick={cancelActiveWorkflow}>Continuar sin esperar la portada</button>
+                  ) : null}
                 </div>
                 {coverError ? (
                   <p role="alert" className="mt-4 border-l-4 border-[#ff5c35] pl-4 text-sm font-semibold">
@@ -1574,7 +1692,7 @@ ${article}
                   html={article}
                   onChange={setArticle}
                   apiKey={PUBLIC_KEY}
-                  disabled={publishState === "publishing" || isPublished}
+                  disabled={publishState === "publishing" || communityState === "reviewing" || isPublished}
                   storyRef={articleRef}
                 />
               </div>

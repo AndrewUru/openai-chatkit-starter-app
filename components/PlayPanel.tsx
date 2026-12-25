@@ -5,6 +5,12 @@ import { findIdeaTwist, type DiscoveredIdea } from "@/lib/idea-discovery";
 
 export const MAX_ANSWER_LENGTH = 280;
 
+const QUICK_EXAMPLES = [
+  { id: "tutorial", label: "Un tutorial", topic: "Cómo crear una web rápida y accesible con HTML y CSS, con ejemplos prácticos." },
+  { id: "opinion", label: "Una reflexión", topic: "Qué tareas debería automatizar la IA y cuáles deberían seguir requiriendo criterio humano." },
+  { id: "project", label: "Un proyecto", topic: "Cómo presentar un proyecto de código abierto en GitHub: problema, solución, decisiones técnicas y aprendizajes." },
+] as const;
+
 type PlayPanelProps = {
   panelRef: Ref<HTMLElement>;
   /** Null when the visitor skipped the wheel and writes their own idea. */
@@ -19,6 +25,12 @@ type PlayPanelProps = {
   onRespin: () => void;
   disabled: boolean;
   creating: boolean;
+  finished: "draft" | "published" | null;
+  onContinue: () => void;
+  onExample: (example: { id: string; topic: string }) => void;
+  draftSaved: boolean;
+  onDeleteDraft: () => void;
+  deleteDisabled: boolean;
   directionSummary: string;
   direction: ReactNode;
   error: ReactNode;
@@ -84,6 +96,12 @@ export function PlayPanel({
   onRespin,
   disabled,
   creating,
+  finished,
+  onContinue,
+  onExample,
+  draftSaved,
+  onDeleteDraft,
+  deleteDisabled,
   directionSummary,
   direction,
   error,
@@ -104,7 +122,7 @@ export function PlayPanel({
             event.currentTarget.form?.requestSubmit();
           }
         }}
-        placeholder="¿Sobre qué quieres escribir?"
+        placeholder="Ej. Qué he aprendido creando mi primera web con React…"
         disabled={disabled}
         rows={idea ? 6 : 5}
         required
@@ -156,6 +174,22 @@ export function PlayPanel({
               Tu idea
             </label>
             {brief}
+            {!finished ? (
+              <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Ideas para empezar">
+                <span className="text-sm text-white/70">Prueba una idea:</span>
+                {QUICK_EXAMPLES.map((example) => (
+                  <button
+                    key={example.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onExample(example)}
+                    className="editorial-option"
+                  >
+                    {example.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
         )}
 
@@ -210,15 +244,35 @@ export function PlayPanel({
           </div>
 
           <div>
-            <button type="submit" disabled={disabled || !topic.trim()} className="studio-create-button">
-              <span>{creating ? "Creando…" : "Crear publicación"}</span>
-              <span aria-hidden="true" className="text-xl">→</span>
-            </button>
+            {finished ? (
+              <button key="continue" type="button" onClick={onContinue} className="studio-create-button">
+                <span>{finished === "published" ? "Crear otro artículo" : "Continuar con mi borrador"}</span>
+                <span aria-hidden="true" className="text-xl">→</span>
+              </button>
+            ) : (
+              <button
+                key="create"
+                type="submit"
+                disabled={disabled || !topic.trim()}
+                className="studio-create-button"
+              >
+                <span>{creating ? "Creando…" : "Crear mi borrador con IA"}</span>
+                <span aria-hidden="true" className="text-xl">→</span>
+              </button>
+            )}
             <p className="play-note">
-              {idea?.questions.length && !answered
+              {!finished && idea?.questions.length && !answered
                 ? "Puedes crearla sin responder, pero la opinión la pondrá la IA."
-                : "Verás el borrador antes de publicar nada."}
+                : "Sin registro. Nada se publica sin tu confirmación."}
             </p>
+            {draftSaved ? (
+              <p className="play-note">
+                Texto guardado en este navegador.{" "}
+                <button type="button" onClick={onDeleteDraft} disabled={deleteDisabled} className="underline">
+                  Borrar borrador
+                </button>
+              </p>
+            ) : null}
             {error}
           </div>
         </div>

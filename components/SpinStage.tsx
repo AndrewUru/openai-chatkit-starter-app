@@ -120,6 +120,11 @@ export type SpinStageProps = {
   /** Title of the idea already on the table, if any. */
   ideaTitle: string | null;
   onShowIdea: () => void;
+  communityEnabled: boolean;
+  /** An article is being written or is waiting for review: spinning would replace it. */
+  locked: boolean;
+  finished: "draft" | "published" | null;
+  onContinue: () => void;
 };
 
 export function SpinStage({
@@ -141,6 +146,10 @@ export function SpinStage({
   error,
   ideaTitle,
   onShowIdea,
+  communityEnabled,
+  locked,
+  finished,
+  onContinue,
 }: SpinStageProps) {
   const [previewTerritory, setPreviewTerritory] = useState<number | null>(null);
   const [previewTwist, setPreviewTwist] = useState<number | null>(null);
@@ -164,7 +173,8 @@ export function SpinStage({
         </h1>
         <p>
           La ruleta cruza un tipo de pieza con una forma inesperada de contarla. La IA
-          encuentra la historia, tú decides qué defiende.
+          encuentra la historia, tú decides qué defiende{" "}
+          {communityEnabled ? "y lo publicas con tu firma" : "y te lo llevas a tu blog"}.
         </p>
       </div>
 
@@ -176,7 +186,7 @@ export function SpinStage({
           items={TERRITORY_ITEMS}
           pinned={pinnedTerritory}
           landed={landedTerritory}
-          disabled={busy}
+          disabled={busy || locked}
           onPin={onPinTerritory}
           onPreview={setPreviewTerritory}
         />
@@ -193,12 +203,12 @@ export function SpinStage({
             innerHighlight={spinning ? null : previewTwist ?? pinnedTwist ?? landedTwist}
             onSelect={onPinTerritory}
             onSelectInner={onPinTwist}
-            disabled={busy}
+            disabled={busy || locked}
           />
           <button
             type="button"
             onClick={onSpin}
-            disabled={busy}
+            disabled={busy || locked}
             data-spinning={spinning}
             className="wheel-nut"
             aria-label="Girar la ruleta y buscar una idea nueva"
@@ -214,7 +224,7 @@ export function SpinStage({
           items={TWIST_ITEMS}
           pinned={pinnedTwist}
           landed={landedTwist}
-          disabled={busy}
+          disabled={busy || locked}
           onPin={onPinTwist}
           onPreview={setPreviewTwist}
         />
@@ -239,6 +249,11 @@ export function SpinStage({
               </p>
             ) : null}
           </div>
+        ) : finished ? (
+          <button type="button" onClick={onContinue} className="studio-create-button">
+            <span>{finished === "published" ? "Crear otro artículo" : "Continuar con mi borrador"}</span>
+            <span aria-hidden="true" className="text-xl">→</span>
+          </button>
         ) : (
           <>
             {error ? (
