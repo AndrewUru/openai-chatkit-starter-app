@@ -1,9 +1,7 @@
 "use client";
 
 import {
-  CSSProperties,
   FormEvent,
-  Fragment,
   useCallback,
   useEffect,
   useRef,
@@ -13,7 +11,9 @@ import Image from "next/image";
 import Link from "next/link";
 import { EditableStory } from "./EditableStory";
 import { PublishCeremony, type CeremonyVariant } from "./PublishCeremony";
-import dynamic from "next/dynamic";
+import { PlayPanel } from "./PlayPanel";
+import { SpinStage } from "./SpinStage";
+import { INNER_SPIN_MS } from "@/lib/wheel-motion";
 import type {
   CoverAsset,
   CreativeWorkflowResponse,
@@ -23,15 +23,12 @@ import type {
   EditorialStreamPackage,
 } from "@/lib/editorial-stream";
 import {
+  findIdeaTwist,
   IDEA_TERRITORIES,
+  IDEA_TWISTS,
   type DiscoveredIdea,
 } from "@/lib/idea-discovery";
-
-const FutureWheelWebGL = dynamic(
-  () =>
-    import("./FutureWheelWebGL").then((module) => module.FutureWheelWebGL),
-  { ssr: false }
-);
+import { track } from "@vercel/analytics";
 
 type WorkflowState = "idle" | "loading" | "success" | "error";
 type PublishState = "idle" | "publishing" | "published" | "error";
@@ -47,10 +44,6 @@ type EditorialOption = {
   label: string;
   instruction: string;
 };
-
-const WHEEL_SEGMENTS = IDEA_TERRITORIES.map(({ number, title }) => ({ number, title }));
-// Same order as the sector colors painted by FutureWheelWebGL.
-const WHEEL_COLORS = ["#ff5c35", "#d7ff52", "#4468ff", "#f2a7c3", "#ffca3a", "#50c8a8"];
 
 const CONTENT_TYPES: EditorialOption[] = [
   {
@@ -103,6 +96,12 @@ const EDITORIAL_FOCUSES: EditorialOption[] = [
   },
 ];
 
+// Funnel events carry no article text or author name; editor sessions stay out of the numbers.
+let isEditorSession = false;
+function trackStep(name: string, properties?: Record<string, string>) {
+  if (!isEditorSession) track(name, properties);
+}
+
 const PUBLIC_KEY =
   process.env.NEXT_PUBLIC_PUBLIC_EXPERIMENT_KEY ?? "demo2025";
 
@@ -139,24 +138,27 @@ function countWords(html: string): number {
     .filter(Boolean).length;
 }
 
-const HERO_WORDS = ["Empieza", "con", "una", "idea."];
-
 export function ArticleGenerator() {
   const [topic, setTopic] = useState("");
   const [selectedContentTypeId, setSelectedContentTypeId] =
     useState<string | null>(null);
   const [selectedFocusId, setSelectedFocusId] = useState<string | null>(null);
-  const [showDirection, setShowDirection] = useState(false);
   const [selectedSurprise, setSelectedSurprise] =
     useState<DiscoveredIdea | null>(null);
   const [ideaElapsedSeconds, setIdeaElapsedSeconds] = useState(0);
-  const [discoveryTerritory, setDiscoveryTerritory] = useState("");
   const [generationPhase, setGenerationPhase] = useState<"researching" | "writing" | "finalizing">("researching");
   const [ideaError, setIdeaError] = useState("");
   const [isDiscoveringIdea, setIsDiscoveringIdea] = useState(false);
   const [isSpinning, setIsSpinning] = useState(false);
-  const [wheelRotation, setWheelRotation] = useState(0);
-  const [previewTerritory, setPreviewTerritory] = useState<number | null>(null);
+  const [wheelRotation, setWheelRotation] = useState(-30);
+  const [innerRotation, setInnerRotation] = useState(-30);
+  // A pinned ring always lands where the visitor left it; an unpinned one is random.
+  const [pinnedTerritory, setPinnedTerritory] = useState<number | null>(null);
+  const [pinnedTwist, setPinnedTwist] = useState<number | null>(null);
+  const [landedTwist, setLandedTwist] = useState<number | null>(null);
+  const [ingredient, setIngredient] = useState("");
+  const [answers, setAnswers] = useState<string[]>([]);
+  const [isWritingOwn, setIsWritingOwn] = useState(false);
   const [landedTerritory, setLandedTerritory] = useState<number | null>(null);
   const [state, setState] = useState<WorkflowState>("idle");
   const [error, setError] = useState("");
@@ -193,6 +195,7 @@ export function ArticleGenerator() {
   const [communityState, setCommunityState] = useState<"idle" | "reviewing" | "rejected" | "error">("idle");
   const [communityReasons, setCommunityReasons] = useState<string[]>([]);
   const resultRef = useRef<HTMLElement>(null);
+  const playRef = useRef<HTMLElement>(null);
   const generationRef = useRef<HTMLElement>(null);
   const articleRef = useRef<HTMLDivElement>(null);
   const livePageRef = useRef<HTMLDivElement>(null);
@@ -372,6 +375,7 @@ export function ArticleGenerator() {
     fetch("/api/admin/session", { signal: controller.signal, cache: "no-store" })
       .then((response) => (response.ok ? response.json() : null))
       .then((data: { isEditor?: boolean; communityPublishing?: boolean } | null) => {
+        isEditorSession = Boolean(data?.isEditor);
         setIsEditor(Boolean(data?.isEditor));
         setCommunityEnabled(Boolean(data?.communityPublishing));
       })
@@ -379,8 +383,29 @@ export function ArticleGenerator() {
     return () => controller.abort();
   }, []);
 
-  // Without a target the wheel picks at random; with one it lands on the chosen territory.
-  const spinWheel = useCallback(async (targetIndex?: number) => {
+  const showPlayPanel = useCallback(() => {
+    playRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    playRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  // The panel mounts with the idea (or with the visitor's own one): bring it into view.
+  useEffect(() => {
+    if (selectedSurprise || isWritingOwn) showPlayPanel();
+  }, [selectedSurprise, isWritingOwn, showPlayPanel]);
+
+  const writeOwnIdea = useCallback(() => {
+    if (selectedSurprise) {
+      setSelectedSurprise(null);
+      setTopic("");
+      setAnswers([]);
+    }
+    setState((current) => (current === "error" ? "idle" : current));
+    setError("");
+    setIsWritingOwn(true);
+    showPlayPanel();
+  }, [selectedSurprise, showPlayPanel]);
+
+  const spinWheel = useCallback(async () => {
     if (isSpinning || isDiscoveringIdea) return;
 
     cancelActiveWorkflow();
@@ -389,32 +414,42 @@ export function ArticleGenerator() {
     const ideaController = new AbortController();
     ideaAbortRef.current = ideaController;
     const index =
-      targetIndex ?? Math.floor(Math.random() * IDEA_TERRITORIES.length);
+      pinnedTerritory ?? Math.floor(Math.random() * IDEA_TERRITORIES.length);
     const territory = IDEA_TERRITORIES[index];
+    const twistIndex = pinnedTwist ?? Math.floor(Math.random() * IDEA_TWISTS.length);
+    const twist = IDEA_TWISTS[twistIndex];
     const currentPosition = ((wheelRotation % 360) + 360) % 360;
     const targetPosition = (330 - index * 60 + 360) % 360;
     const landingDistance = (targetPosition - currentPosition + 360) % 360;
 
-    setDiscoveryTerritory(territory.title);
     setIdeaElapsedSeconds(0);
     setIsSpinning(true);
     setIsDiscoveringIdea(true);
-    setPreviewTerritory(null);
     setLandedTerritory(null);
+    setLandedTwist(null);
     setSelectedSurprise(null);
+    setIsWritingOwn(false);
+    setAnswers([]);
     setIdeaError("");
     setState("idle");
     setError("");
     setWheelRotation((current) => current + 4 * 360 + landingDistance);
+    // The inner ring turns the other way.
+    setInnerRotation((current) => {
+      const target = 330 - twistIndex * 60;
+      const backwards = (((current - target) % 360) + 360) % 360;
+      return current - 4 * 360 - backwards;
+    });
 
     const prefersReducedMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
     ).matches;
 
-    const animationDuration = prefersReducedMotion ? 50 : 1700;
+    const animationDuration = prefersReducedMotion ? 50 : INNER_SPIN_MS + 50;
     window.setTimeout(() => {
       setIsSpinning(false);
       setLandedTerritory(index);
+      setLandedTwist(twistIndex);
     }, animationDuration);
 
     try {
@@ -423,7 +458,12 @@ export function ArticleGenerator() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: ideaController.signal,
-          body: JSON.stringify({ territory: territory.id, avoid: readSeenIdeas() }),
+          body: JSON.stringify({
+            territory: territory.id,
+            twist: twist.id,
+            ingredient: ingredient.trim() || undefined,
+            avoid: readSeenIdeas(),
+          }),
         }),
         new Promise((resolve) => window.setTimeout(resolve, animationDuration)),
       ]);
@@ -435,6 +475,7 @@ export function ArticleGenerator() {
 
       const idea = (await response.json()) as DiscoveredIdea;
       rememberSeenIdea(idea.title);
+      trackStep("idea_generated", { territory: territory.id, twist: twist.id });
       setSelectedSurprise(idea);
       setTopic(idea.prompt);
     } catch (ideaRequestError) {
@@ -455,7 +496,15 @@ export function ArticleGenerator() {
         setIsDiscoveringIdea(false);
       }
     }
-  }, [cancelActiveWorkflow, isDiscoveringIdea, isSpinning, wheelRotation]);
+  }, [
+    cancelActiveWorkflow,
+    ingredient,
+    isDiscoveringIdea,
+    isSpinning,
+    pinnedTerritory,
+    pinnedTwist,
+    wheelRotation,
+  ]);
 
   const handleSubmit = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {
@@ -468,8 +517,25 @@ export function ArticleGenerator() {
         return;
       }
 
+      const twist = selectedSurprise
+        ? findIdeaTwist(selectedSurprise.twistId)
+        : pinnedTwist === null
+        ? undefined
+        : IDEA_TWISTS[pinnedTwist];
+      const answeredQuestions = (selectedSurprise?.questions ?? []).flatMap(
+        ({ question }, index) => {
+          const answer = answers[index]?.trim();
+          return answer ? [`Pregunta: ${question} Respuesta: ${JSON.stringify(answer)}.`] : [];
+        }
+      );
+
       const creativeBrief = [
-        `Idea aportada por la persona: ${humanContribution}.`,
+        `Idea aportada por la persona: ${humanContribution}`,
+        selectedSurprise ? `Titular de partida: «${selectedSurprise.title}».` : "",
+        twist ? `Vuelta de tuerca (${twist.title}): ${twist.instruction}` : "",
+        answeredQuestions.length
+          ? `Respuestas de la persona, que son la tesis de la pieza: ${answeredQuestions.join(" ")}`
+          : "",
         selectedSurprise?.sources.length &&
         humanContribution === selectedSurprise.prompt.trim()
           ? `Fuentes iniciales descubiertas por la ruleta: ${selectedSurprise.sources
@@ -485,7 +551,9 @@ export function ArticleGenerator() {
         "Convierte la idea en una publicación completa, autónoma y lista para revisar antes de enviarla a WordPress.",
         "Respeta la información proporcionada. No inventes experiencias personales, citas, cifras, resultados ni fuentes.",
         "Incluye enlaces a las fuentes consultadas cuando aporten hechos, datos o contexto reciente.",
-      ].join(" ");
+      ]
+        .filter(Boolean)
+        .join(" ");
       const visualBrief = [
         `Publicación editorial sobre: ${humanContribution}`,
         selectedContentType?.label || "Formato decidido por la IA",
@@ -615,6 +683,10 @@ export function ArticleGenerator() {
             "El artículo está listo. La portada se está preparando por separado."
         );
         setState("success");
+        trackStep("article_generated", {
+          twist: twist?.id ?? "none",
+          answers: String(answeredQuestions.length),
+        });
 
         setIsRefreshingCover(true);
         try {
@@ -680,7 +752,7 @@ export function ArticleGenerator() {
         }
       }
     },
-    [selectedContentType, selectedFocus, selectedSurprise, topic]
+    [answers, pinnedTwist, selectedContentType, selectedFocus, selectedSurprise, topic]
   );
 
   const refreshCover = useCallback(
@@ -808,21 +880,21 @@ export function ArticleGenerator() {
     setLiveArticleHtml("");
     setLiveCoverDirection("");
     setState("idle");
-    document
-      .getElementById("experiencia")
-      ?.scrollIntoView({ behavior: "smooth" });
-  }, [cancelActiveWorkflow]);
+    showPlayPanel();
+  }, [cancelActiveWorkflow, showPlayPanel]);
 
   const copyArticleHtml = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(article);
       setCopyState("copied");
+      trackStep("article_copied");
     } catch {
       setCopyState("error");
     }
   }, [article]);
 
   const downloadArticleHtml = useCallback(() => {
+    trackStep("article_downloaded");
     const title =
       article.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]*>/g, "").trim() ||
       "articulo";
@@ -883,6 +955,7 @@ ${article}
     if (!article || !communityAccepted || isRefreshingCover || communityState === "reviewing") return;
     setCommunityState("reviewing");
     setCommunityReasons([]);
+    trackStep("community_publish_attempt");
     setCeremonyVariant("community");
     try {
       const response = await fetch(
@@ -901,8 +974,13 @@ ${article}
       const data = (await response.json().catch(() => ({}))) as {
         status?: string;
         reasons?: string[];
+        categories?: string[];
         post?: { link?: string };
       };
+      trackStep("community_publish_result", {
+        status: data.status ?? "error",
+        categories: (data.categories ?? []).join(",").slice(0, 200),
+      });
       if (response.ok && data.status === "published") {
         setCommunityState("idle");
         setPublishedLink(data.post?.link ?? null);
@@ -916,6 +994,7 @@ ${article}
         data.reasons?.length ? data.reasons : ["No se pudo publicar. Inténtalo más tarde."]
       );
     } catch {
+      trackStep("community_publish_result", { status: "network_error", categories: "" });
       setCeremonyVariant(null);
       setCommunityState("error");
       setCommunityReasons(["No se pudo conectar con el servidor. Inténtalo de nuevo."]);
@@ -944,6 +1023,11 @@ ${article}
     }
     cancelActiveWorkflow();
     setSelectedSurprise(null);
+    setIsWritingOwn(false);
+    setAnswers([]);
+    setIngredient("");
+    setLandedTerritory(null);
+    setLandedTwist(null);
     setTopic("");
     setArticle("");
     setLiveArticleHtml("");
@@ -1064,363 +1148,122 @@ ${article}
             </div>
           </header>
 
-          <div className="studio-grid">
-            <div
-              className="studio-form-panel"
-              onPointerMove={(event) => {
-                const bounds = event.currentTarget.getBoundingClientRect();
-                event.currentTarget.style.setProperty("--mx", `${event.clientX - bounds.left}px`);
-                event.currentTarget.style.setProperty("--my", `${event.clientY - bounds.top}px`);
+          <SpinStage
+            rotation={wheelRotation}
+            innerRotation={innerRotation}
+            spinning={isSpinning}
+            discovering={isDiscoveringIdea}
+            landedTerritory={landedTerritory}
+            landedTwist={landedTwist}
+            pinnedTerritory={pinnedTerritory}
+            pinnedTwist={pinnedTwist}
+            onPinTerritory={(index) =>
+              setPinnedTerritory((current) => (current === index ? null : index))
+            }
+            onPinTwist={(index) =>
+              setPinnedTwist((current) => (current === index ? null : index))
+            }
+            ingredient={ingredient}
+            onIngredientChange={setIngredient}
+            onSpin={() => void spinWheel()}
+            onWriteOwn={writeOwnIdea}
+            elapsedSeconds={ideaElapsedSeconds}
+            error={ideaError}
+            ideaTitle={selectedSurprise?.title ?? null}
+            onShowIdea={showPlayPanel}
+          />
+
+          {selectedSurprise || isWritingOwn ? (
+            <PlayPanel
+              key={selectedSurprise?.title ?? "propia"}
+              panelRef={playRef}
+              idea={selectedSurprise}
+              topic={topic}
+              onTopicChange={(value) => {
+                setTopic(value);
+                setError("");
               }}
-            >
-              <div className="max-w-2xl">
-                <p className="step-label text-[#7d97ff]">01 / Crear publicación</p>
-                <h1
-                  aria-label={HERO_WORDS.join(" ")}
-                  className="hero-title mt-4 font-serif text-[clamp(3rem,6vw,5.8rem)] leading-[.88] tracking-[-.06em]"
-                >
-                  {HERO_WORDS.map((word, index) => (
-                    // The space lives outside the span: inline-block drops trailing whitespace.
-                    <Fragment key={word}>
-                      {index > 0 ? " " : null}
-                      <span
-                        aria-hidden="true"
-                        style={{ "--i": index } as CSSProperties}
-                      >
-                        {word}
-                      </span>
-                    </Fragment>
-                  ))}
-                </h1>
-                <p className="mt-5 max-w-xl text-base leading-relaxed text-white/55">
-                  Escríbela tú o deja que la ruleta encuentre un ángulo editorial
-                  y lo coloque aquí.
-                </p>
-              </div>
-
-              <form onSubmit={handleSubmit} className="mt-10 flex flex-1 flex-col">
-                <label
-                  htmlFor="editorial-idea"
-                  className="text-xs font-black uppercase tracking-[.16em]"
-                >
-                  Tu idea
-                </label>
-                <div className="studio-textarea-wrap crop-marks mt-3">
-                  <textarea
-                    id="editorial-idea"
-                    value={topic}
-                    onChange={(event) => {
-                      setTopic(event.target.value);
-                      setError("");
-                    }}
-                    onKeyDown={(event) => {
-                      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                        event.preventDefault();
-                        event.currentTarget.form?.requestSubmit();
-                      }
-                    }}
-                    placeholder="¿Sobre qué quieres escribir?"
-                    disabled={state === "loading" || isRefreshingCover}
-                    rows={5}
-                    required
-                    className="studio-textarea"
-                  />
-                  <span className="absolute bottom-4 right-4 font-mono text-[.65rem] uppercase tracking-[.12em] text-white/35">
-                    {topic.trim().length} caracteres
-                  </span>
-                </div>
-
-                {selectedSurprise ? (
-                  <div className="mt-3 flex items-center justify-between gap-4 border-l-2 border-[#4468ff] pl-3 text-xs">
-                    <p className="font-semibold">
-                      Idea de la ruleta · {selectedSurprise.territory}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedSurprise(null);
-                        setTopic("");
-                      }}
-                      className="font-bold text-white/45 transition hover:text-white"
-                    >
-                      Limpiar
-                    </button>
+              answers={answers}
+              onAnswer={(index, value) =>
+                setAnswers((current) => {
+                  const next = [...current];
+                  next[index] = value;
+                  return next;
+                })
+              }
+              pinnedTwistTitle={pinnedTwist === null ? null : IDEA_TWISTS[pinnedTwist].title}
+              onSubmit={handleSubmit}
+              onRespin={() => {
+                document.getElementById("ruleta")?.scrollIntoView({ behavior: "smooth" });
+                void spinWheel();
+              }}
+              disabled={state === "loading" || isDiscoveringIdea || isRefreshingCover}
+              creating={state === "loading"}
+              directionSummary={directionSummary}
+              direction={
+                <>
+                <fieldset>
+                  <legend className="font-mono text-[.65rem] uppercase tracking-[.12em] text-white/45">
+                    Formato
+                  </legend>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {CONTENT_TYPES.map((option) => {
+                      const isSelected = selectedContentTypeId === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() =>
+                            setSelectedContentTypeId((current) =>
+                              current === option.id ? null : option.id
+                            )
+                          }
+                          className={`editorial-option ${isSelected ? "is-selected" : ""}`}
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
                   </div>
-                ) : null}
+                </fieldset>
 
-                <div className="mt-6 border-t border-white/15 pt-5">
-                  <button
-                    type="button"
-                    onClick={() => setShowDirection((current) => !current)}
-                    aria-expanded={showDirection}
-                    aria-controls="editorial-direction"
-                    className="flex w-full items-center justify-between text-left text-xs font-black uppercase tracking-[.14em]"
-                  >
-                    Afinar formato y tono
-                    <span className="flex items-center gap-3">
-                      <span className="font-mono text-[.65rem] font-normal normal-case tracking-normal text-white/50">
-                        {directionSummary}
-                      </span>
-                      <span aria-hidden="true" className="text-lg">
-                        {showDirection ? "−" : "+"}
-                      </span>
-                    </span>
-                  </button>
-
-                  {showDirection ? (
-                    <div id="editorial-direction" className="mt-5 grid gap-5">
-                      <fieldset>
-                        <legend className="font-mono text-[.65rem] uppercase tracking-[.12em] text-white/45">
-                          Formato
-                        </legend>
-                        <div className="mt-3 flex flex-wrap gap-2">
-                          {CONTENT_TYPES.map((option) => {
-                            const isSelected = selectedContentTypeId === option.id;
-                            return (
-                              <button
-                                key={option.id}
-                                type="button"
-                                aria-pressed={isSelected}
-                                onClick={() =>
-                                  setSelectedContentTypeId((current) =>
-                                    current === option.id ? null : option.id
-                                  )
-                                }
-                                className={`editorial-option ${isSelected ? "is-selected" : ""}`}
-                              >
-                                {option.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </fieldset>
-
-                      <fieldset>
-                        <legend className="font-mono text-[.65rem] uppercase tracking-[.12em] text-white/45">
-                          Tono
-                        </legend>
-                        <div className="mt-3 flex flex-wrap gap-2">
-                          {EDITORIAL_FOCUSES.map((option) => {
-                            const isSelected = selectedFocusId === option.id;
-                            return (
-                              <button
-                                key={option.id}
-                                type="button"
-                                aria-pressed={isSelected}
-                                onClick={() =>
-                                  setSelectedFocusId((current) =>
-                                    current === option.id ? null : option.id
-                                  )
-                                }
-                                className={`editorial-option ${isSelected ? "is-selected" : ""}`}
-                              >
-                                {option.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </fieldset>
-                    </div>
-                  ) : null}
-                </div>
-
-                <div className="mt-auto pt-8">
-                  <button
-                    type="submit"
-                    disabled={state === "loading" || isDiscoveringIdea || isRefreshingCover || !topic.trim()}
-                    className="studio-create-button"
-                  >
-                    <span>{state === "loading" ? "Creando…" : "Crear publicación"}</span>
-                    <span aria-hidden="true" className="text-xl">→</span>
-                  </button>
-                  <p className="mt-3 text-center text-xs text-white/45">
-                    Se genera un borrador. Nada se publica sin tu confirmación.
-                    <span className="hidden sm:inline">
-                      {" "}· <kbd className="font-mono">Ctrl</kbd> + <kbd className="font-mono">Enter</kbd> para crear
-                    </span>
+                <fieldset>
+                  <legend className="font-mono text-[.65rem] uppercase tracking-[.12em] text-white/45">
+                    Tono
+                  </legend>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {EDITORIAL_FOCUSES.map((option) => {
+                      const isSelected = selectedFocusId === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() =>
+                            setSelectedFocusId((current) =>
+                              current === option.id ? null : option.id
+                            )
+                          }
+                          className={`editorial-option ${isSelected ? "is-selected" : ""}`}
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+                </>
+              }
+              error={
+                state === "error" ? (
+                  <p ref={errorRef} role="alert" className="mt-4 border-l-4 border-[#ff5c35] pl-4 text-sm font-semibold">
+                    {error}
                   </p>
-                  {state === "error" ? (
-                    <p ref={errorRef} role="alert" className="mt-4 border-l-4 border-[#ff5c35] pl-4 text-sm font-semibold">
-                      {error}
-                    </p>
-                  ) : null}
-                </div>
-              </form>
-            </div>
-
-            <aside
-              id="ruleta"
-              className="studio-wheel-panel"
-              data-active={isSpinning || isDiscoveringIdea}
-            >
-              <div className="wheel-ambient" aria-hidden="true">
-                <span />
-                <span />
-              </div>
-              <div className="press-rays" aria-hidden="true" />
-              <div className="w-full">
-                <p className="step-label text-[#d7ff52]">¿Sin idea?</p>
-                <h2 className="mt-3 font-serif text-4xl leading-none tracking-[-.045em] sm:text-5xl">
-                  Gira o elige un número.
-                </h2>
-                <p className="mt-4 max-w-md text-sm leading-relaxed text-white/55">
-                  Cada número es un <strong className="font-semibold text-white/85">tipo de pieza</strong>.
-                  La IA investiga la web y te trae una idea real de ese tipo. Deja que
-                  decida el azar o elige tú.
-                </p>
-              </div>
-
-              <div className="my-auto flex flex-col items-center py-6">
-                <div className="wheel-stage studio-wheel-stage">
-                  <div className="wheel-pointer" aria-hidden="true" />
-                  <FutureWheelWebGL
-                    segments={WHEEL_SEGMENTS}
-                    rotation={wheelRotation}
-                    spinning={isSpinning}
-                    highlight={isSpinning ? null : previewTerritory ?? landedTerritory}
-                    onSelect={(index) => void spinWheel(index)}
-                    disabled={isSpinning || isDiscoveringIdea}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void spinWheel()}
-                    disabled={isSpinning || isDiscoveringIdea}
-                    className="wheel-trigger"
-                    aria-label="Girar la ruleta al azar y buscar una idea editorial nueva"
-                  >
-                    <span className="flex flex-col items-center leading-none">
-                      <span className="flex items-center gap-2">
-                        {isSpinning
-                          ? "Girando"
-                          : isDiscoveringIdea
-                          ? "Buscando"
-                          : "Girar"}
-                        <span aria-hidden="true" className="text-xl">↻</span>
-                      </span>
-                      {!isSpinning && !isDiscoveringIdea ? (
-                        <span className="mt-1.5 text-[.58rem] font-bold tracking-[.14em] text-black/45">
-                          al azar
-                        </span>
-                      ) : null}
-                    </span>
-                  </button>
-                </div>
-
-                <div aria-live="polite" className="mt-5 min-h-24 w-full max-w-xl">
-                  {isDiscoveringIdea ? (
-                    <div className="idea-search-panel" role="status" aria-busy="true">
-                      <div className="flex items-center gap-4">
-                        <span className="workflow-spinner" aria-hidden="true" />
-                        <div>
-                          <p className="font-mono text-xs uppercase tracking-widest text-[#d7ff52]">
-                            {isSpinning ? "Seleccionando territorio" : "Investigando en la web"}
-                          </p>
-                          <h3 className="mt-2 text-xl font-semibold">
-                            {isSpinning ? "Tu próxima idea está en camino" : `Buscando una idea sobre ${discoveryTerritory}`}
-                          </h3>
-                        </div>
-                      </div>
-                      <p className="mt-4 text-sm leading-relaxed text-white/65">
-                        Consultamos fuentes actuales para preparar una idea con contexto y referencias.
-                      </p>
-                      <div className="workflow-track mt-5" aria-hidden="true"><span /></div>
-                      <p className="mt-3 text-xs text-white/50">
-                        {ideaElapsedSeconds} s de búsqueda · {ideaElapsedSeconds >= 30 ? "La investigación sigue en curso. Algunas fuentes tardan más en responder." : "La idea aparecerá aquí en cuanto está lista."}
-                      </p>
-                    </div>
-                  ) : selectedSurprise ? (
-                    <div key={selectedSurprise.title} className="studio-idea-result press-wire">
-                      <div className="flex items-center justify-between gap-4">
-                        <p className="font-mono text-[.68rem] uppercase tracking-[.12em] text-[#4468ff]">
-                          Teletipo · {selectedSurprise.number} · {selectedSurprise.territory}
-                        </p>
-                        <p className="truncate text-right font-mono text-[.62rem] uppercase tracking-[.1em] text-black/40">
-                          {selectedSurprise.signal}
-                        </p>
-                      </div>
-                      <h3 className="mt-3 font-serif text-2xl leading-tight tracking-[-.03em] sm:text-3xl">
-                        {selectedSurprise.title}
-                      </h3>
-                      <p className="mt-2 text-sm leading-relaxed text-black/55">
-                        La idea ya está en el formulario. Puedes editarla antes de crear.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const field = document.getElementById("editorial-idea");
-                          field?.scrollIntoView({ behavior: "smooth", block: "center" });
-                          field?.focus({ preventScroll: true });
-                        }}
-                        className="mt-4 inline-flex items-center gap-2 rounded-full bg-[#11110f] px-4 py-2 text-xs font-black uppercase tracking-[.12em] text-[#d7ff52] transition hover:bg-[#4468ff] hover:text-white"
-                      >
-                        Usar esta idea <span aria-hidden="true">↓</span>
-                      </button>
-                    </div>
-                  ) : ideaError ? (
-                    <p role="alert" className="border-l-2 border-[#ff5c35] pl-3 text-sm text-[#ff9b82]">
-                      {ideaError}
-                    </p>
-                  ) : previewTerritory !== null ? (
-                    <div className="studio-idea-result" data-preview="true">
-                      <p
-                        className="font-mono text-[.68rem] uppercase tracking-[.12em]"
-                        style={{ color: WHEEL_COLORS[previewTerritory] }}
-                      >
-                        {IDEA_TERRITORIES[previewTerritory].number} ·{" "}
-                        {IDEA_TERRITORIES[previewTerritory].title}
-                      </p>
-                      <h3 className="mt-2 font-serif text-2xl leading-tight tracking-[-.03em]">
-                        {IDEA_TERRITORIES[previewTerritory].signal}.
-                      </h3>
-                      <p className="mt-2 text-sm leading-relaxed text-white/55">
-                        {IDEA_TERRITORIES[previewTerritory].instruction}
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="text-center text-sm leading-relaxed text-white/45">
-                      Pulsa <strong className="text-white/80">Girar</strong> para que decida el
-                      azar, o elige un tipo de pieza aquí abajo.
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <div
-                role="group"
-                aria-labelledby="territory-picker-label"
-                className="territory-picker"
-                data-disabled={isSpinning || isDiscoveringIdea}
-              >
-                <p
-                  id="territory-picker-label"
-                  className="mb-3 font-mono text-[.62rem] uppercase tracking-[.16em] text-white/45"
-                >
-                  Elige el tipo de pieza
-                </p>
-                <div className="territory-grid">
-                  {IDEA_TERRITORIES.map((territory, index) => (
-                    <button
-                      key={territory.id}
-                      type="button"
-                      onClick={() => void spinWheel(index)}
-                      disabled={isSpinning || isDiscoveringIdea}
-                      onPointerEnter={() => setPreviewTerritory(index)}
-                      onPointerLeave={() => setPreviewTerritory(null)}
-                      onFocus={() => setPreviewTerritory(index)}
-                      onBlur={() => setPreviewTerritory(null)}
-                      aria-pressed={landedTerritory === index}
-                      aria-label={`${territory.number}, ${territory.title}: ${territory.signal}. Buscar una idea de este tipo.`}
-                      className="territory-option"
-                      style={{ "--territory-color": WHEEL_COLORS[index] } as CSSProperties}
-                    >
-                      <span className="territory-number">{territory.number}</span>
-                      {territory.title}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </aside>
-          </div>
+                ) : null
+              }
+            />
+          ) : null}
         </section>
 
         {state === "loading" ? (
@@ -1445,7 +1288,7 @@ ${article}
             <header className="ai-theater-top">
               <p className="step-label flex shrink-0 items-center gap-3 text-[var(--phase)]">
                 <span className="ai-live-dot" aria-hidden="true" />
-                <span className="hidden sm:inline">02 / </span>Generación en directo
+                Generación en directo
               </p>
               <p className="ai-theater-topic" title={topic}>
                 «{topic.trim()}»
@@ -1577,7 +1420,7 @@ ${article}
                   {isPublished ? "Publicado" : "Galerada"}
                 </span>
                 <div>
-                  <p className="step-label text-[#7d97ff]">03 / Prueba de imprenta</p>
+                  <p className="step-label text-[#7d97ff]">Prueba de imprenta</p>
                   <h2 className="mt-5 font-serif text-5xl tracking-[-0.045em] sm:text-7xl">
                     Revisa el contenido y decide qué quieres hacer con él.
                   </h2>
@@ -1744,23 +1587,27 @@ ${article}
                 <div className="grid gap-8 md:grid-cols-[1fr_auto] md:items-end">
                   <div>
                     <p className="step-label text-[#d7ff52]">
-                      04 / {isEditor ? "A la rotativa" : "Llévatelo"}
+                      {isEditor ? "A la rotativa" : communityEnabled ? "Publícalo" : "Llévatelo"}
                     </p>
                     <h3 className="mt-4 max-w-2xl font-serif text-4xl leading-none tracking-[-0.04em] sm:text-5xl">
                       {isEditor
                         ? "La última palabra sigue siendo humana."
+                        : communityEnabled
+                        ? "Publícalo en El Salto Web."
                         : "Tu artículo, listo para tu web."}
                     </h3>
                     <p className="mt-4 max-w-xl text-sm leading-relaxed text-white/55">
                       {isEditor
                         ? "Guarda un borrador para revisarlo con calma o publícalo ahora con la portada elegida."
+                        : communityEnabled
+                        ? "Fírmalo y publícalo hoy mismo. Una revisión automática lo comprueba al momento y, si algo no encaja, te dice qué cambiar."
                         : "Copia el HTML con sus estilos y pégalo en tu blog (en WordPress, en un bloque «HTML personalizado»), o descárgalo como página."}
                     </p>
                     <p className="mt-3 max-w-xl text-xs leading-relaxed text-white/45">
                       {isEditor
                         ? "Nada se enviará a WordPress hasta que elijas una de estas opciones."
                         : communityEnabled
-                        ? "También puedes publicarlo en El Salto Web: lo revisamos automáticamente al momento."
+                        ? "¿Prefieres tu propia web? Copia el HTML y pégalo en un bloque «HTML personalizado», o descárgalo como página."
                         : "La publicación en El Salto Web está reservada al equipo editorial."}
                     </p>
                   </div>
@@ -1785,7 +1632,7 @@ ${article}
                       <button
                         type="button"
                         onClick={copyArticleHtml}
-                        className="publish-primary"
+                        className={communityEnabled ? "publish-secondary" : "publish-primary"}
                       >
                         {copyState === "copied"
                           ? "Copiado ✓"
@@ -2046,6 +1893,8 @@ ${article}
                   ? publishMessage
                   : isEditor
                   ? "Borrador listo · aún no enviado a WordPress"
+                  : communityEnabled
+                  ? "Artículo listo · publícalo o llévatelo"
                   : "Artículo listo · cópialo o descárgalo"}
               </p>
               <div className="flex flex-1 items-center justify-end gap-2 sm:flex-none">

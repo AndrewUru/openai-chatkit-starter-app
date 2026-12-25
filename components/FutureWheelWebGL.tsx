@@ -1,6 +1,7 @@
 "use client";
 
 import { CSSProperties, memo, useEffect, useRef } from "react";
+import { INNER_SPIN_MS, OUTER_SPIN_MS } from "@/lib/wheel-motion";
 
 export type WheelSegment = {
   number: string;
@@ -10,12 +11,25 @@ export type WheelSegment = {
 type FutureWheelWebGLProps = {
   segments: WheelSegment[];
   rotation: number;
+  /** Second ring, spinning on its own axis inside the first one. */
+  innerSegments: string[];
+  innerRotation: number;
   spinning: boolean;
-  /** Sector to light up (hover preview or landed result); null lights none. */
+  /** Sector to light up (hover preview, pinned or landed); null lights none. */
   highlight?: number | null;
+  innerHighlight?: number | null;
   onSelect?: (index: number) => void;
+  onSelectInner?: (index: number) => void;
   disabled?: boolean;
 };
+
+type RingMotion = { from: number; to: number; startedAt: number; duration: number };
+
+function ringRotation(motion: RingMotion, now: number, reduceMotion: boolean) {
+  const progress = Math.min(1, Math.max(0, (now - motion.startedAt) / motion.duration));
+  const eased = reduceMotion ? 1 : 1 - Math.pow(1 - progress, 4);
+  return { progress, angle: motion.from + (motion.to - motion.from) * eased };
+}
 
 const VERTEX_SHADER = `
 attribute vec2 a_position;
@@ -37,7 +51,11 @@ uniform float u_time;
 uniform float u_spinning;
 uniform float u_highlight;
 uniform float u_highlightStrength;
+uniform float u_innerRotation;
+uniform float u_innerHighlight;
+uniform float u_innerHighlightStrength;
 
+const float INNER_EDGE = 0.6;
 const float TAU = 6.28318530718;
 
 float hash(vec2 point) {
@@ -76,6 +94,11 @@ vec3 sectorColor(float sector) {
   return vec3(0.31, 0.78, 0.66);
 }
 
+// Inner ring: alternating newsprint and ink, so it never competes with the outer hues.
+vec3 innerColor(float sector) {
+  return mod(sector, 2.0) < 0.5 ? vec3(0.93, 0.91, 0.84) : vec3(0.15, 0.15, 0.135);
+}
+
 void main() {
   vec2 point = (v_uv - 0.5) * 2.0;
   point.x *= u_resolution.x / max(u_resolution.y, 1.0);
@@ -91,14 +114,18 @@ void main() {
     * u_spinning * (0.025 + (1.0 - radius) * 0.055);
 
   float visualAngle = mod(atan(liquidPoint.x, liquidPoint.y) + TAU + liquidSwirl, TAU);
-  float sourceAngle = mod(visualAngle - u_rotation + TAU * 2.0, TAU);
+  float isInner = 1.0 - step(INNER_EDGE, radius);
+  float ringRotation = mix(u_rotation, u_innerRotation, isInner);
+  float sourceAngle = mod(visualAngle - ringRotation + TAU * 2.0, TAU);
   float sectorSize = TAU / 6.0;
   float sector = floor(sourceAngle / sectorSize);
   float localAngle = fract(sourceAngle / sectorSize);
 
-  vec3 color = sectorColor(sector);
-  float isHighlighted = 1.0 - step(0.5, abs(sector - u_highlight));
-  color *= mix(1.0, mix(0.42, 1.08, isHighlighted), u_highlightStrength);
+  vec3 color = mix(sectorColor(sector), innerColor(sector), isInner);
+  float ringHighlight = mix(u_highlight, u_innerHighlight, isInner);
+  float ringStrength = mix(u_highlightStrength, u_innerHighlightStrength, isInner);
+  float isHighlighted = 1.0 - step(0.5, abs(sector - ringHighlight));
+  color *= mix(1.0, mix(0.42, 1.08, isHighlighted), ringStrength);
   float paper = hash(floor(gl_FragCoord.xy * 0.58)) - 0.5;
   float pulse = sin(u_time * (0.65 + u_spinning * 1.8) + radius * 14.0 + flowA * 3.0) * 0.018;
   float sweep = pow(max(cos(visualAngle - u_time * (0.22 + u_spinning * 0.9)), 0.0), 18.0);
@@ -116,6 +143,9 @@ void main() {
   float edgeDistance = min(localAngle, 1.0 - localAngle);
   float divider = 1.0 - smoothstep(0.0, 0.012, edgeDistance);
   color = mix(color, vec3(0.067, 0.067, 0.059), divider * 0.92);
+
+  float seam = 1.0 - smoothstep(0.008, 0.016, abs(radius - INNER_EDGE));
+  color = mix(color, vec3(0.067, 0.067, 0.059), seam);
 
   float innerHalo = 1.0 - smoothstep(0.30, 0.39, radius);
   color = mix(color, vec3(0.96, 0.94, 0.88), innerHalo * 0.08);
@@ -179,18 +209,26 @@ function createProgram(gl: WebGLRenderingContext): WebGLProgram | null {
 export const FutureWheelWebGL = memo(function FutureWheelWebGL({
   segments,
   rotation,
+  innerSegments,
+  innerRotation,
   spinning,
   highlight = null,
+  innerHighlight = null,
   onSelect,
+  onSelectInner,
   disabled = false,
 }: FutureWheelWebGLProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fallbackRef = useRef<HTMLDivElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
-  const displayedRotationRef = useRef(0);
-  const animationRef = useRef({ from: 0, to: 0, startedAt: 0, duration: 1 });
+  const innerLabelsRef = useRef<HTMLDivElement>(null);
+  const displayedRotationRef = useRef(rotation);
+  const displayedInnerRef = useRef(innerRotation);
+  const animationRef = useRef<RingMotion>({ from: 0, to: 0, startedAt: 0, duration: 1 });
+  const innerAnimationRef = useRef<RingMotion>({ from: 0, to: 0, startedAt: 0, duration: 1 });
   const spinningRef = useRef(spinning);
   const highlightRef = useRef<number | null>(highlight);
+  const innerHighlightRef = useRef<number | null>(innerHighlight);
   const requestRenderRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -200,8 +238,9 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
 
   useEffect(() => {
     highlightRef.current = highlight;
+    innerHighlightRef.current = innerHighlight;
     requestRenderRef.current?.();
-  }, [highlight]);
+  }, [highlight, innerHighlight]);
 
   useEffect(() => {
     const reduceMotion = window.matchMedia(
@@ -211,16 +250,30 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
       from: displayedRotationRef.current,
       to: rotation,
       startedAt: performance.now(),
-      duration: reduceMotion ? 1 : 1650,
+      duration: reduceMotion ? 1 : OUTER_SPIN_MS,
     };
     requestRenderRef.current?.();
   }, [rotation]);
 
   useEffect(() => {
+    const reduceMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)"
+    ).matches;
+    innerAnimationRef.current = {
+      from: displayedInnerRef.current,
+      to: innerRotation,
+      startedAt: performance.now(),
+      duration: reduceMotion ? 1 : INNER_SPIN_MS,
+    };
+    requestRenderRef.current?.();
+  }, [innerRotation]);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     const fallback = fallbackRef.current;
     const labelLayer = labelsRef.current;
-    if (!canvas || !fallback || !labelLayer) return;
+    const innerLabelLayer = innerLabelsRef.current;
+    if (!canvas || !fallback || !labelLayer || !innerLabelLayer) return;
 
     const reduceMotion = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
@@ -243,6 +296,8 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
     let effectStrength = 0;
     let highlightStrength = 0;
     let lastHighlight = -1;
+    let innerHighlightStrength = 0;
+    let lastInnerHighlight = -1;
     let previousFrame = performance.now();
     let positionLocation = -1;
     let resolutionLocation: WebGLUniformLocation | null = null;
@@ -251,6 +306,9 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
     let spinningLocation: WebGLUniformLocation | null = null;
     let highlightLocation: WebGLUniformLocation | null = null;
     let highlightStrengthLocation: WebGLUniformLocation | null = null;
+    let innerRotationLocation: WebGLUniformLocation | null = null;
+    let innerHighlightLocation: WebGLUniformLocation | null = null;
+    let innerHighlightStrengthLocation: WebGLUniformLocation | null = null;
 
     if (gl && program && buffer) {
       positionLocation = gl.getAttribLocation(program, "a_position");
@@ -260,6 +318,9 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
       spinningLocation = gl.getUniformLocation(program, "u_spinning");
       highlightLocation = gl.getUniformLocation(program, "u_highlight");
       highlightStrengthLocation = gl.getUniformLocation(program, "u_highlightStrength");
+      innerRotationLocation = gl.getUniformLocation(program, "u_innerRotation");
+      innerHighlightLocation = gl.getUniformLocation(program, "u_innerHighlight");
+      innerHighlightStrengthLocation = gl.getUniformLocation(program, "u_innerHighlightStrength");
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.bufferData(
         gl.ARRAY_BUFFER,
@@ -284,7 +345,6 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
         return;
       }
 
-      const animation = animationRef.current;
       const delta = Math.min(0.05, Math.max(0, (now - previousFrame) / 1000));
       previousFrame = now;
       const effectTarget = reduceMotion ? 0 : spinningRef.current ? 1 : 0;
@@ -297,18 +357,24 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
         ? highlightTarget
         : highlightStrength +
           (highlightTarget - highlightStrength) * (1 - Math.exp(-9 * delta));
-      const progress = Math.min(
-        1,
-        Math.max(0, (now - animation.startedAt) / animation.duration)
-      );
-      const eased = reduceMotion ? 1 : 1 - Math.pow(1 - progress, 4);
-      const displayedRotation =
-        animation.from + (animation.to - animation.from) * eased;
-      displayedRotationRef.current = displayedRotation;
+      const innerHighlightTarget = innerHighlightRef.current === null ? 0 : 1;
+      if (innerHighlightRef.current !== null) lastInnerHighlight = innerHighlightRef.current;
+      innerHighlightStrength = reduceMotion
+        ? innerHighlightTarget
+        : innerHighlightStrength +
+          (innerHighlightTarget - innerHighlightStrength) * (1 - Math.exp(-9 * delta));
+      const outer = ringRotation(animationRef.current, now, reduceMotion);
+      const inner = ringRotation(innerAnimationRef.current, now, reduceMotion);
+      displayedRotationRef.current = outer.angle;
+      displayedInnerRef.current = inner.angle;
 
-      const cssRotation = `rotate(${displayedRotation}deg)`;
+      const cssRotation = `rotate(${outer.angle}deg)`;
       fallback.style.transform = cssRotation;
       labelLayer.style.transform = cssRotation;
+      innerLabelLayer.style.transform = `rotate(${inner.angle}deg)`;
+      // Labels counter-rotate, so they stay readable wherever the ring stops.
+      labelLayer.style.setProperty("--ring-angle", `${outer.angle}deg`);
+      innerLabelLayer.style.setProperty("--ring-angle", `${inner.angle}deg`);
 
       if (gl && program && buffer && !gl.isContextLost()) {
         const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
@@ -323,16 +389,21 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
         gl.clear(gl.COLOR_BUFFER_BIT);
         gl.useProgram(program);
         gl.uniform2f(resolutionLocation, width, height);
-        gl.uniform1f(rotationLocation, (displayedRotation * Math.PI) / 180);
+        gl.uniform1f(rotationLocation, (outer.angle * Math.PI) / 180);
+        gl.uniform1f(innerRotationLocation, (inner.angle * Math.PI) / 180);
         gl.uniform1f(timeLocation, reduceMotion ? 0 : now / 1000);
         gl.uniform1f(spinningLocation, effectStrength);
         gl.uniform1f(highlightLocation, lastHighlight);
         gl.uniform1f(highlightStrengthLocation, highlightStrength);
+        gl.uniform1f(innerHighlightLocation, lastInnerHighlight);
+        gl.uniform1f(innerHighlightStrengthLocation, innerHighlightStrength);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
       }
 
       const shouldContinue =
-        progress < 1 ||
+        outer.progress < 1 ||
+        inner.progress < 1 ||
+        Math.abs(innerHighlightStrength - innerHighlightTarget) > 0.002 ||
         Math.abs(effectStrength - effectTarget) > 0.002 ||
         Math.abs(highlightStrength - highlightTarget) > 0.002;
       frame = shouldContinue ? window.requestAnimationFrame(render) : 0;
@@ -372,7 +443,6 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
     <div
       className="future-wheel"
       aria-hidden="true"
-      data-highlight={highlight ?? undefined}
     >
       <div ref={fallbackRef} className="future-wheel-fallback" />
       <canvas ref={canvasRef} className="future-wheel-canvas" />
@@ -396,6 +466,21 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
             </button>
           );
         })}
+      </div>
+      <div ref={innerLabelsRef} className="wheel-labels wheel-labels-inner">
+        {innerSegments.map((title, index) => (
+          <button
+            key={title}
+            type="button"
+            tabIndex={-1}
+            disabled={disabled}
+            onClick={() => onSelectInner?.(index)}
+            className={`wheel-twist ${innerHighlight === index ? "is-highlighted" : ""}`}
+            style={{ "--wheel-angle": `${index * 60 + 30}deg` } as CSSProperties}
+          >
+            {title}
+          </button>
+        ))}
       </div>
     </div>
   );

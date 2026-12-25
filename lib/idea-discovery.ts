@@ -11,9 +11,24 @@ export type IdeaSource = {
   url: string;
 };
 
+/** Asked to the visitor once the idea lands; the article is built on their answers. */
+export type IdeaQuestion = {
+  question: string;
+  options: string[];
+};
+
+export type IdeaTwist = {
+  id: string;
+  title: string;
+  signal: string;
+  instruction: string;
+};
+
 export type DiscoveredIdea = {
   number: string;
   territory: string;
+  twistId: string | null;
+  questions: IdeaQuestion[];
   title: string;
   signal: string;
   prompt: string;
@@ -70,6 +85,58 @@ export const IDEA_TERRITORIES: IdeaTerritory[] = [
       "Propón un experimento acotado con IA relacionado con los intereses del autor: chatbots embebibles, agentes, asistentes de voz, generación de imágenes, comparativas de modelos o automatizaciones. Define una pregunta, un prototipo mínimo y criterios observables para evaluar el resultado, como calidad, coste o latencia. Preséntalo como una prueba pendiente, sin dar por hecho que funcionará ni atribuir resultados al autor.",
   },
 ];
+
+// El anillo interior de la ruleta: cambia cómo se cuenta la pieza, nunca los hechos.
+export const IDEA_TWISTS: IdeaTwist[] = [
+  {
+    id: "al-reves",
+    title: "Al revés",
+    signal: "Empieza por lo que sale mal",
+    instruction:
+      "Dale la vuelta al planteamiento habitual: arranca por el fallo, el coste oculto o el caso en que no conviene, y desde ahí llega a lo que sí funciona. La contradicción debe sostenerse con argumentos y fuentes, no con provocación.",
+  },
+  {
+    id: "sin-jerga",
+    title: "Sin jerga",
+    signal: "Que lo entienda quien nunca ha programado",
+    instruction:
+      "Escribe para alguien listo que nunca ha programado. Explica cada concepto con una comparación cotidiana antes de nombrarlo y no uses ninguna sigla sin traducirla. Conserva la precisión: simple no significa falso.",
+  },
+  {
+    id: "veinte-euros",
+    title: "Con 20 €",
+    signal: "Todo tiene que caber en ese presupuesto",
+    instruction:
+      "Impón un presupuesto máximo de 20 euros al mes. Cada decisión se justifica por lo que cuesta y por lo que se renuncia a cambio. Usa solo precios verificados en fuentes consultadas y, si alguno no se puede confirmar, dilo.",
+  },
+  {
+    id: "receta",
+    title: "Receta",
+    signal: "Ingredientes, pasos y punto de cocción",
+    instruction:
+      "Estructura la pieza como una receta de cocina: ingredientes, tiempo, dificultad, pasos, el error que la arruina y cómo saber que está en su punto. La metáfora ordena el texto, pero el contenido técnico debe ser real y utilizable.",
+  },
+  {
+    id: "juicio",
+    title: "Juicio",
+    signal: "Fiscal, defensa y veredicto",
+    instruction:
+      "Sienta la tecnología o la decisión en el banquillo: acusación, defensa, pruebas y veredicto razonado. Se juzga una idea o una tecnología, nunca a una persona o empresa concreta. Los dos lados deben presentar su mejor argumento y las pruebas deben enlazar a fuentes.",
+  },
+  {
+    id: "detective",
+    title: "Detective",
+    signal: "Un misterio, pistas y una explicación",
+    instruction:
+      "Plantea la pieza como una investigación: un síntoma o una pregunta extraña, pistas que se examinan una a una, una hipótesis falsa que se descarta y la explicación final. No inventes sucesos ni víctimas: las pistas son hechos verificables.",
+  },
+];
+
+export function findIdeaTwist(id: string | null | undefined): IdeaTwist | undefined {
+  return IDEA_TWISTS.find((twist) => twist.id === id);
+}
+
+export const MAX_INGREDIENT_LENGTH = 120;
 
 // Temas de IA ligados a los proyectos y ámbitos de trabajo de ElSaltoWeb.
 // Cada selección aporta un contexto concreto al generador de ideas.

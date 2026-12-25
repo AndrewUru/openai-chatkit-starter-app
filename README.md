@@ -53,7 +53,7 @@ Notas rápidas:
 
 ## Puesta en marcha
 1) Instala dependencias: `npm install`.
-2) Arranca en local: `npm run dev` y abre `http://localhost:3000`; selecciona un criterio, gira la ruleta y describe la aplicación que quieres construir con Codex.
+2) Arranca en local: `npm run dev` y abre `http://localhost:3000`; gira la ruleta (tipo de pieza × vuelta de tuerca), responde a las dos preguntas de la IA y crea la publicación.
 3) Build de producción: `npm run build`. Añade tu dominio al allowlist de OpenAI si vas a usar ChatKit en producción.
 
 ## Flujo de generación y publicación
