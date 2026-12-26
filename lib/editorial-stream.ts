@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AgentActivity } from "./agent-activity";
 
 export const editorialStreamSchema = z.object({
   article_html: z
@@ -15,6 +16,7 @@ export type EditorialStreamPackage = z.infer<typeof editorialStreamSchema>;
 
 export type EditorialStreamEvent =
   | { type: "status"; phase: "researching" | "writing" }
+  | { type: "activity"; activity: AgentActivity }
   | {
       type: "partial";
       data: Partial<EditorialStreamPackage>;

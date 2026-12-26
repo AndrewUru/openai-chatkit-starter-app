@@ -13,6 +13,9 @@ import { EditableStory } from "./EditableStory";
 import { PublishCeremony, type CeremonyVariant } from "./PublishCeremony";
 import { PlayPanel } from "./PlayPanel";
 import { SpinStage } from "./SpinStage";
+import { AgentTrace, type AgentPhase } from "./AgentRun";
+import { activityLabel, type AgentActivity, uniqueSources, upsertActivity } from "@/lib/agent-activity";
+import { readNdjson } from "@/lib/ndjson";
 import { INNER_SPIN_MS } from "@/lib/wheel-motion";
 import type {
   CoverAsset,
@@ -27,6 +30,7 @@ import {
   IDEA_TERRITORIES,
   IDEA_TWISTS,
   type DiscoveredIdea,
+  type IdeaStreamEvent,
 } from "@/lib/idea-discovery";
 import { captureFunnel } from "@/lib/funnel-client";
 import type { FunnelEvent } from "@/lib/funnel-events";
@@ -103,7 +107,9 @@ export function ArticleGenerator() {
   const [selectedSurprise, setSelectedSurprise] =
     useState<DiscoveredIdea | null>(null);
   const [ideaElapsedSeconds, setIdeaElapsedSeconds] = useState(0);
-  const [generationPhase, setGenerationPhase] = useState<"researching" | "writing" | "finalizing">("researching");
+  const [generationPhase, setGenerationPhase] = useState<AgentPhase>("researching");
+  const [articleActivities, setArticleActivities] = useState<AgentActivity[]>([]);
+  const [ideaActivities, setIdeaActivities] = useState<AgentActivity[]>([]);
   const [ideaError, setIdeaError] = useState("");
   const [isDiscoveringIdea, setIsDiscoveringIdea] = useState(false);
   const [isSpinning, setIsSpinning] = useState(false);
@@ -421,6 +427,7 @@ export function ArticleGenerator() {
     const landingDistance = (targetPosition - currentPosition + 360) % 360;
 
     setIdeaElapsedSeconds(0);
+    setIdeaActivities([]);
     setIsSpinning(true);
     setIsDiscoveringIdea(true);
     setLandedTerritory(null);
@@ -451,26 +458,30 @@ export function ArticleGenerator() {
     }, animationDuration);
 
     try {
-      const [response] = await Promise.all([
-        fetch(`/api/idea?key=${encodeURIComponent(PUBLIC_KEY)}`, {
+      const discover = async () => {
+        const response = await fetch(`/api/idea?key=${encodeURIComponent(PUBLIC_KEY)}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: ideaController.signal,
-          body: JSON.stringify({
-            territory: territory.id,
-            twist: twist.id,
-            avoid: readSeenIdeas(),
-          }),
-        }),
+          body: JSON.stringify({ territory: territory.id, twist: twist.id, avoid: readSeenIdeas() }),
+        });
+        if (!response.ok) {
+          const detail = await response.text().catch(() => "");
+          throw new Error(detail || "No se pudo descubrir una idea nueva.");
+        }
+        let found: DiscoveredIdea | undefined;
+        await readNdjson<IdeaStreamEvent>(response, (event) => {
+          if (event.type === "error") throw new Error(event.message);
+          if (event.type === "done") found = event.data;
+          else setIdeaActivities((current) => upsertActivity(current, event.activity));
+        });
+        if (!found) throw new Error("La búsqueda se interrumpió. Prueba otro giro.");
+        return found;
+      };
+      const [idea] = await Promise.all([
+        discover(),
         new Promise((resolve) => window.setTimeout(resolve, animationDuration)),
       ]);
-
-      if (!response.ok) {
-        const detail = await response.text().catch(() => "");
-        throw new Error(detail || "No se pudo descubrir una idea nueva.");
-      }
-
-      const idea = (await response.json()) as DiscoveredIdea;
       rememberSeenIdea(idea.title);
       trackStep("idea_generated", { territory: territory.id, twist: twist.id });
       setSelectedSurprise(idea);
@@ -543,6 +554,7 @@ export function ArticleGenerator() {
       workflowAbortRef.current = workflowController;
 
       setGenerationPhase("researching");
+      setArticleActivities([]);
       setState("loading");
       setError("");
       setArticle("");
@@ -581,46 +593,24 @@ export function ArticleGenerator() {
           throw new Error(detail || `Error ${response.status} al crear la pieza.`);
         }
 
-        if (!response.body) {
-          throw new Error("La respuesta no incluyó un flujo de contenido.");
-        }
-
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
         let completePackage: EditorialStreamPackage | null = null;
-
-        const processLine = (line: string) => {
-          if (!line.trim()) return;
-          const event = JSON.parse(line) as EditorialStreamEvent;
-          if (event.type === "error") {
-            throw new Error(event.message);
-          }
+        await readNdjson<EditorialStreamEvent>(response, (event) => {
+          if (event.type === "error") throw new Error(event.message);
           if (event.type === "status") {
             setGenerationPhase(event.phase);
+            return;
+          }
+          if (event.type === "activity") {
+            setArticleActivities((current) => upsertActivity(current, event.activity));
             return;
           }
           if (event.data.article_html) {
             setGenerationPhase("writing");
             setLiveArticleHtml(event.data.article_html);
           }
-          if (event.data.cover_prompt) {
-            setLiveCoverDirection(event.data.cover_prompt);
-          }
-          if (event.type === "done") {
-            completePackage = event.data;
-          }
-        };
-
-        while (true) {
-          const { done, value } = await reader.read();
-          buffer += decoder.decode(value, { stream: !done });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-          lines.forEach(processLine);
-          if (done) break;
-        }
-        processLine(buffer);
+          if (event.data.cover_prompt) setLiveCoverDirection(event.data.cover_prompt);
+          if (event.type === "done") completePackage = event.data;
+        });
 
         const streamedPackage = completePackage as EditorialStreamPackage | null;
         if (!streamedPackage?.article_html?.trim()) {
@@ -1054,18 +1044,18 @@ ${article}
       : null;
 
   const liveWordCount = countWords(liveArticleHtml);
-  const generationSteps = ["Investigar fuentes", "Redactar artículo", "Preparar borrador"];
-  const activeGenerationStep = generationPhase === "researching" ? 0 : generationPhase === "writing" ? 1 : 2;
-  const loadingMessage = generationPhase === "researching"
-    ? "Buscando y contrastando fuentes en la web"
-    : generationPhase === "writing"
-    ? "Redactando tu publicación"
-    : "Preparando el borrador para revisión";
-  const loadingHint = generationPhase === "researching"
-    ? "La IA está investigando el tema. El texto aparecerá aquí cuando comience la redacción."
-    : generationPhase === "writing"
-    ? "El artículo llega en directo. Puedes leerlo mientras se completa."
-    : "El texto está completo. Estamos aplicando el formato final.";
+  const currentActivity = articleActivities.at(-1);
+  const sourceCount = uniqueSources(articleActivities).length;
+  const agentStatus =
+    generationPhase === "writing"
+      ? "Redactando tu publicación"
+      : generationPhase === "finalizing"
+      ? "Preparando el borrador para revisión"
+      : currentActivity?.status === "running"
+      ? activityLabel(currentActivity)
+      : currentActivity
+      ? "Preparando la redacción"
+      : "Decidiendo qué buscar";
 
   const elapsedLabel = `${String(Math.floor(elapsedSeconds / 60)).padStart(
     2,
@@ -1153,6 +1143,7 @@ ${article}
             onSpin={() => void spinWheel()}
             onWriteOwn={writeOwnIdea}
             elapsedSeconds={ideaElapsedSeconds}
+            activities={ideaActivities}
             error={ideaError}
             ideaTitle={selectedSurprise?.title ?? null}
             onShowIdea={showPlayPanel}
@@ -1213,125 +1204,68 @@ ${article}
             aria-modal="true"
             aria-label="Generando la publicación"
             data-phase={generationPhase}
-            className="ai-theater"
+            className="agent-run"
           >
-            <div className="ai-theater-ambient" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </div>
-            <div className="press-rays" aria-hidden="true" />
-            <div className="ai-theater-grain" aria-hidden="true" />
-
-            <header className="ai-theater-top">
-              <p className="step-label flex shrink-0 items-center gap-3 text-[var(--phase)]">
-                <span className="ai-live-dot" aria-hidden="true" />
-                Generación en directo
-              </p>
-              <p className="ai-theater-topic" title={topic}>
-                «{topic.trim()}»
-              </p>
+            <header className="agent-top">
+              <div className="min-w-0">
+                <p aria-live="polite" className="agent-status agent-shimmer">{agentStatus}</p>
+                <p className="agent-task" title={topic}>{topic.trim()}</p>
+              </div>
               <div className="flex shrink-0 items-center gap-4">
-                <span className="font-mono text-sm tabular-nums text-white/60">
-                  {elapsedLabel}
-                </span>
-                <button
-                  type="button"
-                  onClick={cancelGeneration}
-                  className="ai-theater-cancel"
-                >
-                  Cancelar <span aria-hidden="true">×</span>
+                <span className="agent-time">{elapsedLabel}</span>
+                <button type="button" onClick={cancelGeneration} className="agent-cancel">
+                  Detener
                 </button>
               </div>
             </header>
 
-            <ol className="ai-theater-timeline" aria-label="Avance de la publicación">
-              {generationSteps.map((label, index) => (
-                <li
-                  key={label}
-                  data-active={index === activeGenerationStep}
-                  data-complete={index < activeGenerationStep}
-                  aria-current={index === activeGenerationStep ? "step" : undefined}
+            <div className="agent-body">
+              <aside className="agent-side">
+                <AgentTrace
+                  phase={generationPhase}
+                  activities={articleActivities}
+                  draftHtml={liveArticleHtml}
+                  coverReady={Boolean(liveCoverDirection)}
+                />
+                <p className="agent-foot">
+                  {sourceCount} {sourceCount === 1 ? "fuente encontrada" : "fuentes encontradas"}
+                  {elapsedSeconds >= 45 ? " · Puede tardar un par de minutos" : ""}
+                </p>
+              </aside>
+
+              <div className="agent-canvas">
+                <div className="agent-canvas-bar">
+                  <span>Borrador</span>
+                  <span className="tabular-nums">{liveWordCount} palabras</span>
+                </div>
+                <div
+                  ref={livePageRef}
+                  onScroll={(event) => {
+                    const page = event.currentTarget;
+                    followLiveDraftRef.current =
+                      page.scrollHeight - page.scrollTop - page.clientHeight < 96;
+                  }}
+                  className="agent-page"
+                  aria-busy="true"
                 >
-                  <span className="ai-theater-timeline-bar" aria-hidden="true">
-                    <span />
-                  </span>
-                  <span className="mt-3 flex items-center gap-2">
-                    <span aria-hidden="true" className="press-step-dot">
-                      {index < activeGenerationStep ? "✓" : `0${index + 1}`}
-                    </span>
-                    {label}
-                    <span className="sr-only">
-                      {index === activeGenerationStep
-                        ? " · En curso"
-                        : index < activeGenerationStep
-                        ? " · Listo"
-                        : " · Pendiente"}
-                    </span>
-                  </span>
-                </li>
-              ))}
-            </ol>
-
-            <div
-              ref={livePageRef}
-              onScroll={(event) => {
-                const page = event.currentTarget;
-                followLiveDraftRef.current =
-                  page.scrollHeight - page.scrollTop - page.clientHeight < 96;
-              }}
-              className="ai-theater-stage"
-              aria-busy="true"
-            >
-              {liveArticleHtml ? (
-                <div className="ai-live-story ai-theater-story">
-                  <article
-                    className="ia-generated is-streaming"
-                    dangerouslySetInnerHTML={{ __html: liveArticleHtml }}
-                  />
-                </div>
-              ) : (
-                <div className="ai-theater-intro">
-                  <div className="press-sheet press-sheet-mini" aria-hidden="true">
-                    <div className="press-sheet-cover">
-                      <span className="press-sheet-cover-fallback">ES</span>
-                      <span className="press-sheet-roller" />
+                  {liveArticleHtml ? (
+                    <div className="ai-live-story">
+                      <article
+                        className="ia-generated is-streaming"
+                        dangerouslySetInnerHTML={{ __html: liveArticleHtml }}
+                      />
                     </div>
-                    <span className="press-sheet-line" />
-                    <span className="press-sheet-line" />
-                    <span className="press-sheet-line is-short" />
-                  </div>
-                  <h2 key={generationPhase} className="ai-theater-headline">
-                    {loadingMessage}
-                  </h2>
-                  <p className="mt-5 max-w-md text-center text-sm leading-relaxed text-white/50">
-                    {loadingHint}
-                  </p>
+                  ) : (
+                    <div className="agent-skeleton">
+                      <div aria-hidden="true">
+                        <span /><span /><span /><span /><span /><span />
+                      </div>
+                      <p>El texto aparecerá aquí en cuanto termine la investigación.</p>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-
-            <footer className="ai-theater-bottom">
-              <p aria-live="polite" className="min-w-0 truncate">
-                <span className="text-[var(--phase)]">{loadingMessage}</span>
-                {elapsedSeconds >= 45 ? (
-                  <span className="hidden text-white/45 md:inline">
-                    {" "}· Puede tardar unos minutos, la IA sigue trabajando.
-                  </span>
-                ) : null}
-              </p>
-              <div className="flex shrink-0 items-center gap-6 font-mono text-[.68rem] uppercase tracking-[.12em] text-white/45">
-                <span>
-                  <span className="tabular-nums text-white">{liveWordCount}</span> palabras
-                </span>
-                <span className="hidden sm:inline">
-                  Portada{" "}
-                  <span className="text-white">
-                    {liveCoverDirection ? "dirigida" : "pendiente"}
-                  </span>
-                </span>
               </div>
-            </footer>
+            </div>
           </section>
         ) : null}
 

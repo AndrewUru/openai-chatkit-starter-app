@@ -65,11 +65,12 @@ Notas rápidas:
 
 Los eventos contienen valores de una lista cerrada (origen de la idea, estado y categoría de rechazo, no el motivo en texto libre). No incluyen argumentos escritos, artículos, nombres, enlaces, credenciales ni direcciones IP de los visitantes; el identificador aleatorio del embudo dura solo mientras la página está abierta. El seguimiento del embudo excluye a editores y respeta DNT/GPC; no es una medición de usuarios únicos entre recargas. Como cualquier telemetría de cliente, es orientativa y no una fuente de verdad contable. Las visitas de Vercel se miden por separado.
 
-Prueba los eventos con `npm run test:funnel` y la dirección de portadas con `npm run test:covers` (Node 22+). No publiques nada en WordPress para probar el embudo: utiliza un entorno de prueba o respuestas simuladas.
+Prueba los eventos con `npm run test:funnel` y la dirección de portadas con `npm run test:covers`; la traza del agente, con `npm run test:agent` (Node 22+). No publiques nada en WordPress para probar el embudo: utiliza un entorno de prueba o respuestas simuladas.
 
 ## Flujo de generación y publicación
 - La UI envía primero el briefing con `action: "article"` a `/api/workflow?key=<PUBLIC_EXPERIMENT_KEY>`.
 - `generateEditorialPackage` usa Structured Outputs para devolver el HTML y un `cover_prompt` derivados de la misma escena y aportación humana.
+- Mientras la IA trabaja, `/api/idea` y `/api/article-stream` emiten eventos `activity` (NDJSON) con sus búsquedas, páginas y análisis reales; `components/AgentRun.tsx` los muestra como traza del agente junto al borrador en directo.
 - La UI muestra el plan y solicita después la portada con `action: "cover"`, sin bloquear la lectura.
 - `generateAiCover` solicita a `gpt-image-2` una portada horizontal WebP con la escena de `cover_prompt` y uno de los estilos de `lib/cover-art.ts`, evitando los últimos usados en ese navegador; `searchUnsplashCover` busca con la línea `BUSCAR FOTO` de la misma dirección.
 - Después de la revisión, `/api/publish` crea el post con estado `draft` o `publish`.

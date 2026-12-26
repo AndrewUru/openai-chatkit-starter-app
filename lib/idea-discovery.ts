@@ -1,3 +1,5 @@
+import type { AgentActivity } from "./agent-activity";
+
 export type IdeaTerritory = {
   id: string;
   number: string;
@@ -27,6 +29,11 @@ export type DiscoveredIdea = {
   prompt: string;
   sources: IdeaSource[];
 };
+
+export type IdeaStreamEvent =
+  | { type: "activity"; activity: AgentActivity }
+  | { type: "done"; data: DiscoveredIdea }
+  | { type: "error"; message: string };
 
 export const IDEA_TERRITORIES: IdeaTerritory[] = [
   {

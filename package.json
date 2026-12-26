@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "test:funnel": "node --experimental-strip-types --test tests/funnel-events.test.mjs",
-    "test:covers": "node --experimental-strip-types --test tests/cover-art.test.mjs"
+    "test:covers": "node --experimental-strip-types --test tests/cover-art.test.mjs",
+    "test:agent": "node --experimental-strip-types --test tests/agent-activity.test.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.49",

@@ -1,4 +1,5 @@
 import { createOpenAI } from "@ai-sdk/openai";
+import { createActivityTracker } from "@/lib/agent-activity";
 import { isAdminRequest } from "@/lib/admin-auth";
 import { rateLimit } from "@/lib/rate-limit";
 import { Output, stepCountIs, streamText } from "ai";
@@ -69,6 +70,7 @@ export async function POST(request: Request) {
 
       try {
         let streamError: Error | null = null;
+        const track = createActivityTracker((activity) => send({ type: "activity", activity }));
         const result = streamText({
           model: openai.responses(textModel),
           abortSignal: request.signal,
@@ -96,6 +98,7 @@ export async function POST(request: Request) {
           },
           stopWhen: stepCountIs(3),
           output: Output.object({ schema: editorialStreamSchema }),
+          onChunk: ({ chunk }) => track(chunk),
           onError({ error }) {
             streamError =
               error instanceof Error ? error : new Error("La generación se interrumpió.");

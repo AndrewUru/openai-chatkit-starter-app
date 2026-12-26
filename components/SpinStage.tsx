@@ -1,6 +1,8 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import type { AgentActivity } from "@/lib/agent-activity";
+import { AgentPulse } from "./AgentRun";
 import { IDEA_TERRITORIES, IDEA_TWISTS } from "@/lib/idea-discovery";
 
 const FutureWheelWebGL = dynamic(
@@ -21,6 +23,8 @@ export type SpinStageProps = {
   onSpin: () => void;
   onWriteOwn: () => void;
   elapsedSeconds: number;
+  /** Live steps of the idea search. */
+  activities: AgentActivity[];
   error: string;
   /** Title of the idea already on the table, if any. */
   ideaTitle: string | null;
@@ -42,6 +46,7 @@ export function SpinStage({
   onSpin,
   onWriteOwn,
   elapsedSeconds,
+  activities,
   error,
   ideaTitle,
   onShowIdea,
@@ -100,23 +105,11 @@ export function SpinStage({
 
       <div className="spin-foot">
         {busy ? (
-          <div className="spin-search" role="status">
-            <p className="spin-search-play">{spinning ? "Girando la ruleta" : play}</p>
-            <p>
-              {spinning
-                ? "El anillo de dentro para el último."
-                : "Buscando en la web una historia que encaje con tu jugada."}
-            </p>
-            <div className="workflow-track" aria-hidden="true">
-              <span />
-            </div>
-            {!spinning ? (
-              <p className="spin-search-time" aria-hidden="true">
-                {elapsedSeconds} s
-                {elapsedSeconds >= 30 ? " · Algunas fuentes tardan más en responder" : ""}
-              </p>
-            ) : null}
-          </div>
+          spinning ? (
+            <p role="status" className="spin-search-play">Girando la ruleta</p>
+          ) : (
+            <AgentPulse activities={activities} elapsedSeconds={elapsedSeconds} title={play} />
+          )
         ) : finished ? (
           <button type="button" onClick={onContinue} className="studio-create-button">
             <span>{finished === "published" ? "Crear otro artículo" : "Continuar con mi borrador"}</span>

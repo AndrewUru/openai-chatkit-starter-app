@@ -1,11 +1,13 @@
 import { createOpenAI } from "@ai-sdk/openai";
+import { createActivityTracker, toolOutputSources } from "@/lib/agent-activity";
 import { isAdminRequest } from "@/lib/admin-auth";
 import { rateLimit } from "@/lib/rate-limit";
-import { generateText, Output, stepCountIs } from "ai";
+import { Output, stepCountIs, streamText } from "ai";
 import { z } from "zod";
 import {
   findIdeaTerritory,
   findIdeaTwist,
+  type IdeaStreamEvent,
   pickIdeaBeat,
 } from "@/lib/idea-discovery";
 import { getRecentPostTitles } from "@/lib/wordpress-client";
@@ -40,39 +42,12 @@ const ideaSchema = z.object({
     .describe("Briefing autónomo y terminado, de unas 80 palabras, para escribir el artículo investigado."),
 });
 
-type NormalizedSource = {
-  title?: string;
-  url: string;
-};
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
 /** Web search leaves inline markdown citations behind; sources are already returned apart. */
 function stripCitations(text: string): string {
   return text
     .replace(/\s*\(\[[^\]]*\]\([^)]*\)\)/g, "")
     .replace(/\[([^\]]*)\]\(https?:[^)]*\)/g, "$1")
     .trim();
-}
-
-function extractToolSources(toolResults: unknown[]): NormalizedSource[] {
-  return toolResults.flatMap((toolResult) => {
-    if (!isRecord(toolResult) || !isRecord(toolResult.output)) return [];
-    const rawSources = toolResult.output.sources;
-    if (!Array.isArray(rawSources)) return [];
-
-    return rawSources.flatMap((source) => {
-      if (!isRecord(source) || typeof source.url !== "string") return [];
-      return [
-        {
-          url: source.url,
-          title: typeof source.title === "string" ? source.title : undefined,
-        },
-      ];
-    });
-  });
 }
 
 export async function POST(request: Request) {
@@ -121,30 +96,45 @@ export async function POST(request: Request) {
     new Date()
   );
 
-  try {
-    const result = await generateText({
-      model: openai.responses(textModel),
-      tools: {
-        web_search: openai.tools.webSearch({
-          externalWebAccess: true,
-          searchContextSize: "medium",
-          userLocation: {
-            type: "approximate",
-            country: "ES",
-            timezone: "Europe/Madrid",
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: IdeaStreamEvent) => {
+        // The visitor may have left: there is nobody to write to.
+        if (!request.signal.aborted) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      };
+      const track = createActivityTracker((activity) => send({ type: "activity", activity }));
+
+      try {
+        let streamError: unknown;
+        const result = streamText({
+          abortSignal: request.signal,
+          onChunk: ({ chunk }) => track(chunk),
+          onError({ error }) {
+            streamError = error;
           },
-        }),
-      },
-      prepareStep: ({ stepNumber }) =>
-        stepNumber === 0
-          ? {
-              toolChoice: { type: "tool", toolName: "web_search" },
-              activeTools: ["web_search"],
-            }
-          : { toolChoice: "none", activeTools: [] },
-      stopWhen: stepCountIs(3),
-      output: Output.object({ schema: ideaSchema }),
-      system: `
+          model: openai.responses(textModel),
+          tools: {
+            web_search: openai.tools.webSearch({
+              externalWebAccess: true,
+              searchContextSize: "medium",
+              userLocation: {
+                type: "approximate",
+                country: "ES",
+                timezone: "Europe/Madrid",
+              },
+            }),
+          },
+          prepareStep: ({ stepNumber }) =>
+            stepNumber === 0
+              ? {
+                  toolChoice: { type: "tool", toolName: "web_search" },
+                  activeTools: ["web_search"],
+                }
+              : { toolChoice: "none", activeTools: [] },
+          stopWhen: stepCountIs(3),
+          output: Output.object({ schema: ideaSchema }),
+          system: `
 Eres un radar editorial para una publicación digital en español sobre programación e inteligencia artificial, escrita para personas que desarrollan software o están aprendiendo.
 Primero investiga la web. Después propone una sola idea de artículo basada en señales reales y recientes.
 No inventes hechos, cifras, lanzamientos ni fuentes. Evita temas genéricos, titulares de marketing y el tópico de que la IA lo cambiará todo.
@@ -153,55 +143,69 @@ Recibirás una lista de piezas ya publicadas o ya propuestas. Tu idea no puede r
 Cada idea debe tratar de programación y de inteligencia artificial a la vez: código, arquitectura, herramientas de desarrollo o funcionamiento de los modelos. Descarta ideas de marketing, negocio, regulación, creatividad o cultura digital en general. Evita en especial estas tesis ya muy repetidas: "la IA propone y la persona decide", "la IA como capa invisible o asistente silencioso", "ya no hace falta ser desarrollador para crear una app" y "la creatividad humana sigue siendo insustituible".
 Si hay una vuelta de tuerca, la idea y el titular deben nacer de ella: con otra vuelta de tuerca saldría otro artículo. Cambia la forma de contarlo, nunca los hechos.
 Escribe en español natural y peninsular.
-      `.trim(),
-      prompt: [
-        `Fecha de la búsqueda: ${today}.`,
-        `Territorio: ${territory.title}.`,
-        `Dirección: ${territory.instruction}`,
-        twist ? `Vuelta de tuerca: ${twist.title}. ${twist.instruction}` : "",
-        `Sección de esta tirada: ${beat}. Busca la idea dentro de este ámbito.`,
-        alreadyCovered.length
-          ? `Ya publicado o propuesto (no repitas tema, tesis ni ángulo):\n${alreadyCovered
-              .map((title) => `- ${title}`)
-              .join("\n")}`
-          : "",
-        "Busca información actual y devuelve un ángulo que pueda sostener un artículo de 700 a 1.000 palabras.",
-        "El briefing debe mencionar qué conviene investigar y qué pregunta central debe responder, sin incluir URLs ni fingir experiencias personales.",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    });
+          `.trim(),
+          prompt: [
+            `Fecha de la búsqueda: ${today}.`,
+            `Territorio: ${territory.title}.`,
+            `Dirección: ${territory.instruction}`,
+            twist ? `Vuelta de tuerca: ${twist.title}. ${twist.instruction}` : "",
+            `Sección de esta tirada: ${beat}. Busca la idea dentro de este ámbito.`,
+            alreadyCovered.length
+              ? `Ya publicado o propuesto (no repitas tema, tesis ni ángulo):\n${alreadyCovered
+                  .map((title) => `- ${title}`)
+                  .join("\n")}`
+              : "",
+            "Busca información actual y devuelve un ángulo que pueda sostener un artículo de 700 a 1.000 palabras.",
+            "El briefing debe mencionar qué conviene investigar y qué pregunta central debe responder, sin incluir URLs ni fingir experiencias personales.",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        });
 
-    const allSources: NormalizedSource[] = [
-      ...result.sources
-        .filter((source) => source.sourceType === "url")
-        .map((source) => ({ url: source.url, title: source.title })),
-      ...extractToolSources(result.toolResults),
-    ];
-    const sources = allSources
-      .filter(
-        (source, index, all) =>
-          all.findIndex((candidate) => candidate.url === source.url) === index
-      )
-      .slice(0, 4)
-      .map((source) => ({
-        title: source.title?.trim() || new URL(source.url).hostname,
-        url: source.url,
-      }));
+        // Reading the stream is what drives the activity events above.
+        await result.consumeStream();
+        if (streamError) throw streamError;
+        const [output, urlSources, toolResults] = await Promise.all([
+          result.output,
+          result.sources,
+          result.toolResults,
+        ]);
 
-    return Response.json({
-      number: territory.number,
-      territory: territory.title,
-      twistId: twist?.id ?? null,
-      title: stripCitations(result.output.title),
-      signal: stripCitations(result.output.signal),
-      prompt: stripCitations(result.output.prompt),
-      sources,
-    });
-  } catch (error) {
-    console.error("No se pudo descubrir una idea:", error);
-    return new Response("La IA no pudo investigar una idea nueva. Prueba otro giro.", {
-      status: 502,
-    });
-  }
+        const sources = toolOutputSources({
+          sources: [
+            ...urlSources.filter((source) => source.sourceType === "url"),
+            ...toolResults.flatMap((toolResult) => toolOutputSources(toolResult?.output)),
+          ],
+        })
+          .slice(0, 4)
+          .map(({ url, title }) => ({ title: title?.trim() || new URL(url).hostname, url }));
+
+        send({
+          type: "done",
+          data: {
+            number: territory.number,
+            territory: territory.title,
+            twistId: twist?.id ?? null,
+            title: stripCitations(output.title),
+            signal: stripCitations(output.signal),
+            prompt: stripCitations(output.prompt),
+            sources,
+          },
+        });
+      } catch (error) {
+        console.error("No se pudo descubrir una idea:", error);
+        send({ type: "error", message: "La IA no pudo investigar una idea nueva. Prueba otro giro." });
+      } finally {
+        if (!request.signal.aborted) controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
 }
