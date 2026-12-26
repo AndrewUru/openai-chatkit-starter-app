@@ -11,12 +11,6 @@ export type IdeaSource = {
   url: string;
 };
 
-/** Asked to the visitor once the idea lands; the article is built on their answers. */
-export type IdeaQuestion = {
-  question: string;
-  options: string[];
-};
-
 export type IdeaTwist = {
   id: string;
   title: string;
@@ -28,7 +22,6 @@ export type DiscoveredIdea = {
   number: string;
   territory: string;
   twistId: string | null;
-  questions: IdeaQuestion[];
   title: string;
   signal: string;
   prompt: string;
@@ -40,49 +33,49 @@ export const IDEA_TERRITORIES: IdeaTerritory[] = [
     id: "tutorial",
     number: "01",
     title: "Manos al código",
-    signal: "Construye paso a paso algo útil con IA",
+    signal: "Construye paso a paso algo útil con código e IA",
     instruction:
-      "Propón un tutorial práctico para integrar inteligencia artificial en un proyecto real: APIs de modelos, agentes, RAG, MCP, chatbots o automatizaciones con IA, usando si encaja WordPress, Astro o Next.js. Parte de una necesidad concreta de un profesional o pequeño negocio. Define qué se construirá, los requisitos, el coste aproximado de uso y cómo comprobar que funciona. Prioriza ejemplos aplicables al trabajo de ElSaltoWeb y documentación oficial.",
+      "Propón un tutorial práctico de programación con inteligencia artificial: integrar la API de un modelo, crear un agente con herramientas, montar un RAG, escribir un servidor MCP, generar pruebas o automatizar una tarea de desarrollo. Parte de un problema concreto de quien programa. Define qué se construirá, el lenguaje y las librerías, los fragmentos de código imprescindibles y cómo comprobar que funciona. Prioriza documentación oficial.",
   },
   {
     id: "opinion",
     number: "02",
     title: "Criterio propio",
-    signal: "Pon una decisión sobre IA encima de la mesa",
+    signal: "Pon una decisión técnica encima de la mesa",
     instruction:
-      "Encuentra una decisión sobre IA que genere dudas al desarrollar webs y herramientas para clientes: modelo propietario o abierto, API o ejecución local, agente o flujo determinista, RAG o ajuste fino, IA o proceso convencional. Plantea una opinión argumentada considerando presupuesto, privacidad, mantenimiento, autonomía del cliente y complejidad. Evita posiciones absolutas y no atribuyas al autor experiencias que no estén documentadas.",
+      "Encuentra una decisión técnica que divida a quienes programan con o para la IA: agente o flujo determinista, RAG o ajuste fino, modelo abierto o API comercial, framework de agentes o código propio, cuánto código generado aceptar sin revisarlo, tipado estricto o prototipo rápido. Plantea una opinión argumentada con mantenimiento, rendimiento, coste, seguridad y complejidad. Evita posiciones absolutas y no atribuyas al autor experiencias que no estén documentadas.",
   },
   {
     id: "trend",
     number: "03",
     title: "Del cambio al uso",
-    signal: "Explica qué novedad de IA merece la pena aplicar",
+    signal: "Explica qué novedad cambia tu forma de programar",
     instruction:
-      "Busca una novedad verificable en inteligencia artificial: un modelo, una función, un cambio de precios, una regulación o un estándar. Explica qué problema puede resolver para un freelance, una agencia pequeña o una pyme, qué limitaciones tiene y cuándo merece la pena probarla. Prioriza cambios con aplicaciones concretas sobre anuncios llamativos.",
+      "Busca una novedad verificable y reciente que afecte a quien programa: una versión de un lenguaje, framework o editor, un modelo nuevo, un cambio en una API, un estándar o una función de los agentes de programación. Explica qué cambia en el código o en el flujo de trabajo, qué limitaciones tiene y cuándo merece la pena adoptarla. Prioriza cambios con aplicación concreta sobre anuncios llamativos.",
   },
   {
     id: "case-study",
     number: "04",
     title: "Desde mi GitHub",
-    signal: "Explora cómo está construido un proyecto con IA",
+    signal: "Explora cómo está construido un proyecto real",
     instruction:
-      "Selecciona un repositorio público de https://github.com/AndrewUru que use inteligencia artificial o que pueda ampliarse con ella, y propón un caso de estudio basado en su código, README y estructura. Explica qué permite hacer el proyecto, qué tecnologías utiliza y qué aprendizajes prácticos pueden extraerse de su implementación. Centra el artículo en una funcionalidad, integración o decisión técnica concreta relacionada con la IA e incluye enlaces al repositorio y a los archivos relevantes. Distingue las funcionalidades implementadas de las propuestas o pendientes. Si deriva de una plantilla o proyecto externo, reconoce su origen y no atribuyas todo el desarrollo al autor. No inventes motivaciones, métricas, resultados ni usos en producción. Si no puedes acceder al contenido del repositorio, indícalo y solicita el material necesario.",
+      "Selecciona un repositorio público de https://github.com/AndrewUru que use inteligencia artificial o que pueda ampliarse con ella, y propón un caso de estudio basado en su código, README y estructura. Centra el artículo en una funcionalidad, integración o decisión técnica concreta y en los aprendizajes de programación que deja, con enlaces al repositorio y a los archivos relevantes. Distingue las funcionalidades implementadas de las propuestas o pendientes. Si deriva de una plantilla o proyecto externo, reconoce su origen y no atribuyas todo el desarrollo al autor. No inventes motivaciones, métricas, resultados ni usos en producción. Si no puedes acceder al contenido del repositorio, indícalo y solicita el material necesario.",
   },
   {
     id: "discovery",
     number: "05",
     title: "En el radar",
-    signal: "Encuentra una herramienta de IA con una utilidad clara",
+    signal: "Encuentra una herramienta para programar mejor",
     instruction:
-      "Descubre una herramienta de IA, modelo abierto, repositorio de código abierto, API o servidor MCP útil para crear webs, gestionar contenido o automatizar tareas de pequeños negocios. Explica qué permite hacer, en qué proyecto encajaría y qué habría que comprobar antes de adoptarlo: licencia, costes, privacidad de los datos, mantenimiento y dependencia del proveedor. Evita listas genéricas de herramientas.",
+      "Descubre una librería, un repositorio de código abierto, un modelo abierto, un servidor MCP o una herramienta de desarrollo relacionada con la IA. Explica qué problema de programación resuelve, cómo encaja en un proyecto, cómo es su uso mínimo en código y qué comprobar antes de adoptarla: licencia, mantenimiento, rendimiento, seguridad y dependencia del proveedor. Evita listas genéricas de herramientas.",
   },
   {
     id: "experiment",
     number: "06",
     title: "Laboratorio IA",
-    signal: "Prueba un modelo o agente y comprueba sus límites",
+    signal: "Prueba un modelo o agente y mide sus límites",
     instruction:
-      "Propón un experimento acotado con IA relacionado con los intereses del autor: chatbots embebibles, agentes, asistentes de voz, generación de imágenes, comparativas de modelos o automatizaciones. Define una pregunta, un prototipo mínimo y criterios observables para evaluar el resultado, como calidad, coste o latencia. Preséntalo como una prueba pendiente, sin dar por hecho que funcionará ni atribuir resultados al autor.",
+      "Propón un experimento acotado y reproducible de programación con IA: comparar modelos en una tarea de código, medir un agente ante errores reales, evaluar un sistema de búsqueda semántica o ejecutar un modelo en local. Define una pregunta, un prototipo mínimo y criterios observables como aciertos, coste o latencia. Preséntalo como una prueba pendiente, sin dar por hecho que funcionará ni atribuir resultados al autor.",
   },
 ];
 
@@ -136,37 +129,41 @@ export function findIdeaTwist(id: string | null | undefined): IdeaTwist | undefi
   return IDEA_TWISTS.find((twist) => twist.id === id);
 }
 
-export const MAX_INGREDIENT_LENGTH = 120;
-
-// Temas de IA ligados a los proyectos y ámbitos de trabajo de ElSaltoWeb.
-// Cada selección aporta un contexto concreto al generador de ideas.
+// Programación e inteligencia artificial: cada giro toma uno al azar para que las
+// ideas no se concentren siempre en los mismos asuntos.
 export const IDEA_BEATS = [
-  "chatbots con IA embebidos en WordPress y otras páginas web",
-  "RAG y asistentes que responden a partir de documentos de un negocio",
-  "interfaces de voz y asistentes conversacionales para sitios web",
-  "agentes de IA: herramientas, memoria, límites y supervisión",
-  "MCP y conexión de modelos con datos y servicios externos",
-  "agentes de programación y revisión de código en el trabajo freelance",
-  "automatización con IA mediante APIs, webhooks y herramientas no-code",
-  "IA en WordPress y Elementor: plugins, generación de contenido y mantenimiento",
-  "IA en WooCommerce: catálogos, descripciones, búsqueda y atención al cliente",
-  "funciones de IA en aplicaciones Next.js: streaming, SDK y salidas estructuradas",
-  "búsqueda semántica y embeddings con Supabase y PostgreSQL",
-  "modelos abiertos y ejecución local frente a APIs comerciales",
-  "elegir modelo: calidad, latencia y coste por tarea",
-  "control de costes de IA: tokens, caché y límites de uso",
-  "evaluación de respuestas: pruebas, alucinaciones y calidad en producción",
-  "seguridad en aplicaciones con IA: inyección de prompts y permisos",
-  "privacidad, RGPD y datos de clientes al usar servicios de IA",
-  "Reglamento Europeo de IA: qué implica para pymes y desarrolladores",
-  "generación de imágenes y vídeo con IA para webs y redes sociales",
-  "flujos editoriales con IA: investigación, redacción y revisión humana",
-  "SEO y visibilidad de una web en buscadores y respuestas generadas por IA",
-  "diseño de interfaces para productos con IA: errores, espera y confianza",
-  "IA en la gestión de pymes: inventario, documentos y atención al cliente",
-  "presupuestar proyectos con IA para clientes: alcance, costes y mantenimiento",
-  "de prototipo con IA a producto: validación, costes y decisiones técnicas",
-  "aprender IA de forma autodidacta mediante proyectos pequeños",
+  "agentes de programación: cómo darles contexto, límites y tareas verificables",
+  "revisión de código generado por IA: qué mirar y qué errores se cuelan",
+  "pruebas automáticas escritas con ayuda de modelos",
+  "depuración con IA: del mensaje de error a la causa real",
+  "refactorizar código heredado con asistencia de modelos",
+  "salidas estructuradas y validación de esquemas con TypeScript o Python",
+  "uso de herramientas y llamadas a funciones desde un modelo",
+  "servidores MCP: diseño, permisos y pruebas",
+  "arquitectura de agentes: memoria, estado, reintentos y supervisión",
+  "RAG desde el código: fragmentación, recuperación y evaluación",
+  "embeddings y búsqueda vectorial con PostgreSQL",
+  "streaming de respuestas de IA en React y Next.js",
+  "modelos abiertos en local: cuantización, memoria y rendimiento",
+  "inferencia en el navegador con WebGPU o WebAssembly",
+  "evaluaciones automáticas de prompts y modelos en integración continua",
+  "observabilidad de aplicaciones con IA: trazas, errores y costes",
+  "control de tokens, caché de prompts y latencia en producción",
+  "seguridad: inyección de prompts, secretos y ejecución de código no fiable",
+  "Python para IA: librerías, entornos y rendimiento",
+  "TypeScript en proyectos con IA: tipos, SDK y contratos entre servicios",
+  "Rust o Go en herramientas e infraestructura de IA",
+  "Git y flujos de trabajo cuando varios agentes tocan el mismo repositorio",
+  "documentación y especificaciones que entienden personas y agentes",
+  "algoritmos y estructuras de datos que hay detrás de los modelos",
+  "cómo funciona un transformer explicado con código pequeño",
+  "ajuste fino y destilación de modelos pequeños para tareas concretas",
+  "visión por computador y modelos multimodales desde una API",
+  "reconocimiento y síntesis de voz en tiempo real",
+  "bases de datos y SQL generados por IA: precisión y permisos",
+  "colas, trabajos en segundo plano y tareas largas con modelos",
+  "accesibilidad y calidad del frontend generado por IA",
+  "aprender a programar hoy sin delegar el razonamiento en la IA",
 ] as const;
 
 export function pickIdeaBeat(): string {

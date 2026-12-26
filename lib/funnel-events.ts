@@ -13,7 +13,6 @@ const allowedValues: Record<string, readonly string[]> = {
   // Wheel outcome. tests/funnel-events.test.mjs keeps both lists in step with idea-discovery.
   territory: ["tutorial", "opinion", "trend", "case-study", "discovery", "experiment"],
   twist: ["al-reves", "sin-jerga", "veinte-euros", "receta", "juicio", "detective", "none"],
-  answers: ["0", "1", "2"],
   status: ["published", "rejected", "error", "disabled", "limit", "network_error"],
   community: ["available", "unavailable"],
   category: ["longitud", "moderacion", "spam_o_promocion", "difamacion_o_acusaciones",

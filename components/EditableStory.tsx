@@ -25,7 +25,7 @@ type Toast =
   | { kind: "done"; message: string }
   | { kind: "error"; message: string };
 
-const BLOCK_SELECTOR = "h1, h2, h3, p, li, blockquote";
+const BLOCK_SELECTOR = "h1, h2, h3, p, li, blockquote, pre";
 const TRANSIENT_CLASSES = ["rewrite-flash", "rewrite-source"];
 const REMOVED_ELEMENTS = "script, style, iframe, object, embed, link, meta, form, input, button";
 

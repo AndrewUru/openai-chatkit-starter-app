@@ -22,8 +22,8 @@ Eres editor de una publicación digital en español. Recibes uno o varios bloque
 REGLAS
 
 - Devuelve únicamente el HTML de reemplazo de los bloques: sin explicaciones, sin Markdown, sin bloques de código, sin comentarios.
-- Conserva el tipo de bloque (<p>, <li>, <h2>, <blockquote>…) salvo que la instrucción pida otra estructura. Si recibes elementos <li>, devuelve elementos <li>.
-- Usa solo estas etiquetas: h1, h2, h3, p, ul, ol, li, strong, em, blockquote, a.
+- Conserva el tipo de bloque (<p>, <li>, <h2>, <blockquote>, <pre>…) salvo que la instrucción pida otra estructura. Si recibes elementos <li>, devuelve elementos <li>.
+- Usa solo estas etiquetas: h1, h2, h3, p, ul, ol, li, strong, em, blockquote, a, code, pre. Dentro de <pre><code> conserva los saltos de línea y escapa <, > y &.
 - Conserva los enlaces <a> existentes con su href exacto, salvo que la instrucción pida quitarlos. No añadas enlaces nuevos.
 - Respeta los hechos del artículo. No inventes cifras, fechas, citas, nombres, estudios ni experiencias personales. Si la instrucción pide un ejemplo, usa un ejemplo ilustrativo genérico y preséntalo como tal.
 - Mantén la voz, la variante del español y el tono del resto del artículo, salvo que la instrucción pida cambiarlos.

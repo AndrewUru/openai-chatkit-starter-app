@@ -7,7 +7,7 @@ export const editorialStreamSchema = z.object({
   cover_prompt: z
     .string()
     .describe(
-      "Dirección visual para una portada social horizontal, comenzando por TEXTO EN PORTADA: y un titular de 3 a 7 palabras."
+      "Escena de la portada: línea TEXTO EN PORTADA, línea BUSCAR FOTO y descripción."
     ),
 });
 

@@ -147,6 +147,28 @@ export const ARTICLE_STYLES = `
   color: var(--ia-ink);
   font: 700 1.15rem/1.35 var(--ia-sans);
 }
+.ia-generated code {
+  border-radius: .3rem;
+  background: rgba(241,240,233,.09);
+  padding: .12em .38em;
+  color: var(--ia-ink);
+  font-family: var(--ia-mono);
+  font-size: .88em;
+}
+.ia-generated pre {
+  max-width: 100%;
+  margin: 2rem 0;
+  padding: 1.25rem 1.4rem;
+  overflow-x: auto;
+  border: 1px solid var(--ia-line);
+  border-radius: .75rem;
+  background: #161715;
+  color: var(--ia-ink);
+  font: 400 .9rem/1.65 var(--ia-mono);
+  white-space: pre;
+  tab-size: 2;
+}
+.ia-generated pre code { padding: 0; background: none; color: inherit; font-size: inherit; }
 .ia-generated strong { color: var(--ia-ink); font-weight: 650; }
 .ia-generated em { font-style: italic; }
 .ia-generated a {
@@ -410,7 +432,7 @@ export function refreshArticleMeta(html: string, date = new Date()): string {
 const SANITIZE_OPTIONS: sanitizeHtml.IOptions = {
   allowedTags: [
     "h1", "h2", "h3", "h4", "p", "ul", "ol", "li", "strong", "em", "b", "i", "u", "s",
-    "blockquote", "a", "section", "div", "span", "aside", "time", "hr", "br", "code",
+    "blockquote", "a", "section", "div", "span", "aside", "time", "hr", "br", "pre", "code",
     "figure", "figcaption", "table", "thead", "tbody", "tr", "th", "td", "sup", "sub",
   ],
   allowedAttributes: {
