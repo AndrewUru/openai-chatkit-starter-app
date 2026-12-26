@@ -141,6 +141,25 @@ const FRAMINGS = [
   "primer término desenfocado y la acción descubierta detrás",
 ];
 
+// Where the scene takes place. Drawn here because the model cannot see earlier covers
+// and, left alone, keeps returning to the same few metaphors.
+const COVER_WORLDS = [
+  "una cocina profesional en plena hora punta", "un puerto o un barco de carga", "un circo ambulante",
+  "la relojería y los mecanismos de precisión", "la apicultura", "una obra de construcción",
+  "el fondo del mar", "un teatro visto entre bambalinas", "una competición deportiva",
+  "un taller de costura o un telar", "una excavación arqueológica", "un mercado callejero",
+  "la alta montaña", "una imprenta antigua", "un aeropuerto", "un hospital veterinario",
+  "una fábrica de juguetes", "un huerto o un invernadero", "un faro durante una tormenta",
+  "una orquesta ensayando", "un parque de atracciones", "un laboratorio de química",
+  "una oficina de correos", "un taller mecánico", "una granja", "una estación de tren",
+  "un museo de noche", "un observatorio astronómico", "una partida de un juego de mesa",
+  "una panadería de madrugada", "un desguace", "una expedición polar",
+] as const;
+
+export function pickCoverWorld(random: () => number = Math.random): string {
+  return COVER_WORLDS[Math.floor(random() * COVER_WORLDS.length)];
+}
+
 /** `avoid` lists recent style ids, most recent first. */
 export function pickCoverStyle(avoid: string[] = [], random: () => number = Math.random): CoverStyle {
   const fresh = COVER_STYLES.filter(({ id }) => !avoid.includes(id));

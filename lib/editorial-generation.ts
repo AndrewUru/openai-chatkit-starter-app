@@ -1,3 +1,5 @@
+import { pickCoverWorld } from "./cover-art";
+
 export const EDITORIAL_PUBLICATION_PROMPT = `
 Eres editor de una publicación digital en español. A partir del briefing de la persona, crea un artículo completo y una dirección visual para su portada.
 
@@ -68,7 +70,7 @@ TEXTO EN PORTADA: "titular de 2 a 5 palabras, directo y distinto del título"
 BUSCAR FOTO: "de 2 a 4 palabras en inglés para encontrar en un banco de imágenes una fotografía real del sujeto"
 Descripción de la escena, de 40 a 80 palabras.
 
-- Traduce el mecanismo o el conflicto central del artículo a una situación física: qué ocurre, a quién o a qué, y qué consecuencia se ve. Busca un mundo ajeno a la informática cuyo funcionamiento se parezca al del tema (oficios, transporte, naturaleza, cocina, deporte, ciudad, laboratorio, teatro…) y varía de mundo entre artículos.
+- Traduce el mecanismo o el conflicto central del artículo a una situación física: qué ocurre, a quién o a qué, y qué consecuencia se ve. Sitúala en el escenario que indica el mensaje y encuentra allí una acción cuyo funcionamiento se parezca al del tema.
 - Elige un protagonista concreto (persona, animal, máquina u objeto) en plena acción, con un detalle inesperado que haga detenerse a mirar.
 - Prueba de especificidad: si la misma imagen pudiera ilustrar otro artículo sobre programación o IA, busca otra escena.
 - No indiques técnica artística, paleta, iluminación ni encuadre: se deciden después.
@@ -90,6 +92,8 @@ export function buildEditorialUserPrompt(
     "",
     "SEÑALES VISUALES:",
     visualSignals,
+    "",
+    `ESCENARIO DE LA PORTADA (solo para cover_prompt, no lo menciones en el artículo): ${pickCoverWorld()}.`,
     ...(publishedTitles.length
       ? [
           "",

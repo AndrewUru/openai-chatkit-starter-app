@@ -15,12 +15,9 @@ type FutureWheelWebGLProps = {
   innerSegments: string[];
   innerRotation: number;
   spinning: boolean;
-  /** Sector to light up (hover preview, pinned or landed); null lights none. */
+  /** Sector to light up once the ring lands; null lights none. */
   highlight?: number | null;
   innerHighlight?: number | null;
-  onSelect?: (index: number) => void;
-  onSelectInner?: (index: number) => void;
-  disabled?: boolean;
 };
 
 type RingMotion = { from: number; to: number; startedAt: number; duration: number };
@@ -214,9 +211,6 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
   spinning,
   highlight = null,
   innerHighlight = null,
-  onSelect,
-  onSelectInner,
-  disabled = false,
 }: FutureWheelWebGLProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fallbackRef = useRef<HTMLDivElement>(null);
@@ -439,7 +433,7 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
   }, []);
 
   return (
-    // Decorative duplicate of the territory list: keyboard and screen readers use that list.
+    // Decorative: SpinStage announces the result as text.
     <div
       className="future-wheel"
       aria-hidden="true"
@@ -450,12 +444,8 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
         {segments.map((segment, index) => {
           const angle = index * 60 + 30;
           return (
-            <button
+            <span
               key={segment.number}
-              type="button"
-              tabIndex={-1}
-              disabled={disabled}
-              onClick={() => onSelect?.(index)}
               className={`wheel-number ${highlight === index ? "is-highlighted" : ""}`}
               style={
                 { "--wheel-angle": `${angle}deg` } as CSSProperties
@@ -463,23 +453,19 @@ export const FutureWheelWebGL = memo(function FutureWheelWebGL({
             >
               <span className="wheel-number-index">{segment.number}</span>
               <span className="wheel-number-title">{segment.title}</span>
-            </button>
+            </span>
           );
         })}
       </div>
       <div ref={innerLabelsRef} className="wheel-labels wheel-labels-inner">
         {innerSegments.map((title, index) => (
-          <button
+          <span
             key={title}
-            type="button"
-            tabIndex={-1}
-            disabled={disabled}
-            onClick={() => onSelectInner?.(index)}
             className={`wheel-twist ${innerHighlight === index ? "is-highlighted" : ""}`}
             style={{ "--wheel-angle": `${index * 60 + 30}deg` } as CSSProperties}
           >
             {title}
-          </button>
+          </span>
         ))}
       </div>
     </div>

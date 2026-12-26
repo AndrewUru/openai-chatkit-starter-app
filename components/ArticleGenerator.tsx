@@ -40,63 +40,6 @@ type PublishResponse = {
   message?: string;
 };
 
-type EditorialOption = {
-  id: string;
-  label: string;
-  instruction: string;
-};
-
-const CONTENT_TYPES: EditorialOption[] = [
-  {
-    id: "articulo",
-    label: "Artículo",
-    instruction: "un artículo editorial con una estructura natural",
-  },
-  {
-    id: "tutorial",
-    label: "Tutorial",
-    instruction: "un tutorial práctico, ordenado y accionable",
-  },
-  {
-    id: "caso-real",
-    label: "Caso real",
-    instruction: "un caso real centrado en contexto, decisiones y aprendizajes",
-  },
-  {
-    id: "opinion",
-    label: "Opinión",
-    instruction: "una pieza de opinión argumentada y honesta",
-  },
-  {
-    id: "guia",
-    label: "Guía",
-    instruction: "una guía útil y fácil de consultar",
-  },
-];
-
-const EDITORIAL_FOCUSES: EditorialOption[] = [
-  {
-    id: "divulgativo",
-    label: "Claro y divulgativo",
-    instruction: "claro, divulgativo y sin jerga innecesaria",
-  },
-  {
-    id: "tecnico",
-    label: "Técnico",
-    instruction: "técnico, preciso y dirigido a una audiencia con experiencia",
-  },
-  {
-    id: "personal",
-    label: "Personal",
-    instruction: "personal y cercano, sin inventar vivencias que no aparezcan en la idea",
-  },
-  {
-    id: "seo",
-    label: "SEO",
-    instruction: "orientado a búsqueda, con intención clara y lenguaje natural",
-  },
-];
-
 // Funnel events carry no article text or author name; editor sessions stay out of the numbers.
 let isEditorSession: boolean | null = null;
 function trackStep(name: FunnelEvent, properties?: Record<string, string>) {
@@ -110,23 +53,37 @@ const PUBLIC_KEY =
 const SEEN_IDEAS_KEY = "esw:seen-ideas";
 const MAX_SEEN_IDEAS = 15;
 
-function readSeenIdeas(): string[] {
+// Styles of the last covers made in this browser, so the next one looks different.
+const RECENT_COVERS_KEY = "esw:recent-cover-styles";
+const MAX_RECENT_COVERS = 10;
+
+function readRecent(key: string, limit: number): string[] {
   try {
-    const stored = JSON.parse(window.localStorage.getItem(SEEN_IDEAS_KEY) ?? "[]");
+    const stored = JSON.parse(window.localStorage.getItem(key) ?? "[]");
     return Array.isArray(stored)
-      ? stored.filter((title): title is string => typeof title === "string").slice(0, MAX_SEEN_IDEAS)
+      ? stored.filter((item): item is string => typeof item === "string").slice(0, limit)
       : [];
   } catch {
     return [];
   }
 }
 
-function rememberSeenIdea(title: string) {
+function remember(key: string, value: string, limit: number) {
   try {
-    const seen = [title, ...readSeenIdeas().filter((item) => item !== title)];
-    window.localStorage.setItem(SEEN_IDEAS_KEY, JSON.stringify(seen.slice(0, MAX_SEEN_IDEAS)));
+    const recent = [value, ...readRecent(key, limit).filter((item) => item !== value)];
+    window.localStorage.setItem(key, JSON.stringify(recent.slice(0, limit)));
   } catch {
-    // Storage can be unavailable (private mode); the server still avoids published posts.
+    // Storage can be unavailable (private mode): repetition is then only avoided by chance.
+  }
+}
+
+const readSeenIdeas = () => readRecent(SEEN_IDEAS_KEY, MAX_SEEN_IDEAS);
+const rememberSeenIdea = (title: string) => remember(SEEN_IDEAS_KEY, title, MAX_SEEN_IDEAS);
+const readRecentCovers = () => readRecent(RECENT_COVERS_KEY, MAX_RECENT_COVERS);
+
+function rememberCover(cover: CoverAsset) {
+  if (cover.source === "generated" && cover.style) {
+    remember(RECENT_COVERS_KEY, cover.style, MAX_RECENT_COVERS);
   }
 }
 
@@ -143,9 +100,6 @@ const DRAFT_KEY = "esw:editorial-draft:v1";
 
 export function ArticleGenerator() {
   const [topic, setTopic] = useState("");
-  const [selectedContentTypeId, setSelectedContentTypeId] =
-    useState<string | null>(null);
-  const [selectedFocusId, setSelectedFocusId] = useState<string | null>(null);
   const [selectedSurprise, setSelectedSurprise] =
     useState<DiscoveredIdea | null>(null);
   const [ideaElapsedSeconds, setIdeaElapsedSeconds] = useState(0);
@@ -155,12 +109,7 @@ export function ArticleGenerator() {
   const [isSpinning, setIsSpinning] = useState(false);
   const [wheelRotation, setWheelRotation] = useState(-30);
   const [innerRotation, setInnerRotation] = useState(-30);
-  // A pinned ring always lands where the visitor left it; an unpinned one is random.
-  const [pinnedTerritory, setPinnedTerritory] = useState<number | null>(null);
-  const [pinnedTwist, setPinnedTwist] = useState<number | null>(null);
   const [landedTwist, setLandedTwist] = useState<number | null>(null);
-  const [ingredient, setIngredient] = useState("");
-  const [answers, setAnswers] = useState<string[]>([]);
   const [isWritingOwn, setIsWritingOwn] = useState(false);
   const [landedTerritory, setLandedTerritory] = useState<number | null>(null);
   const [state, setState] = useState<WorkflowState>("idle");
@@ -214,12 +163,6 @@ export function ArticleGenerator() {
   const readingProgressRef = useRef<HTMLSpanElement>(null);
   const workflowAbortRef = useRef<AbortController | null>(null);
   const ideaAbortRef = useRef<AbortController | null>(null);
-  const coverVariantRef = useRef(0);
-
-  const selectedContentType =
-    CONTENT_TYPES.find((option) => option.id === selectedContentTypeId) ?? null;
-  const selectedFocus =
-    EDITORIAL_FOCUSES.find((option) => option.id === selectedFocusId) ?? null;
 
   const cancelActiveWorkflow = useCallback(() => {
     workflowAbortRef.current?.abort();
@@ -452,7 +395,6 @@ export function ArticleGenerator() {
     if (selectedSurprise) {
       setSelectedSurprise(null);
       setTopic("");
-      setAnswers([]);
       setIdeaSource("manual");
     }
     setState((current) => (current === "error" ? "idle" : current));
@@ -470,10 +412,9 @@ export function ArticleGenerator() {
 
     const ideaController = new AbortController();
     ideaAbortRef.current = ideaController;
-    const index =
-      pinnedTerritory ?? Math.floor(Math.random() * IDEA_TERRITORIES.length);
+    const index = Math.floor(Math.random() * IDEA_TERRITORIES.length);
     const territory = IDEA_TERRITORIES[index];
-    const twistIndex = pinnedTwist ?? Math.floor(Math.random() * IDEA_TWISTS.length);
+    const twistIndex = Math.floor(Math.random() * IDEA_TWISTS.length);
     const twist = IDEA_TWISTS[twistIndex];
     const currentPosition = ((wheelRotation % 360) + 360) % 360;
     const targetPosition = (330 - index * 60 + 360) % 360;
@@ -486,7 +427,6 @@ export function ArticleGenerator() {
     setLandedTwist(null);
     setSelectedSurprise(null);
     setIsWritingOwn(false);
-    setAnswers([]);
     setIdeaError("");
     setState("idle");
     setError("");
@@ -519,7 +459,6 @@ export function ArticleGenerator() {
           body: JSON.stringify({
             territory: territory.id,
             twist: twist.id,
-            ingredient: ingredient.trim() || undefined,
             avoid: readSeenIdeas(),
           }),
         }),
@@ -558,11 +497,8 @@ export function ArticleGenerator() {
     }
   }, [
     cancelActiveWorkflow,
-    ingredient,
     isDiscoveringIdea,
     isSpinning,
-    pinnedTerritory,
-    pinnedTwist,
     state,
     wheelRotation,
   ]);
@@ -582,47 +518,25 @@ export function ArticleGenerator() {
 
       const twist = selectedSurprise
         ? findIdeaTwist(selectedSurprise.twistId)
-        : pinnedTwist === null
-        ? undefined
-        : IDEA_TWISTS[pinnedTwist];
-      const answeredQuestions = (selectedSurprise?.questions ?? []).flatMap(
-        ({ question }, index) => {
-          const answer = answers[index]?.trim();
-          return answer ? [`Pregunta: ${question} Respuesta: ${JSON.stringify(answer)}.`] : [];
-        }
-      );
-
+        : undefined;
       const creativeBrief = [
         `Idea aportada por la persona: ${humanContribution}`,
         selectedSurprise ? `Titular de partida: «${selectedSurprise.title}».` : "",
         twist ? `Vuelta de tuerca (${twist.title}): ${twist.instruction}` : "",
-        answeredQuestions.length
-          ? `Respuestas de la persona, que son la tesis de la pieza: ${answeredQuestions.join(" ")}`
-          : "",
         selectedSurprise?.sources.length &&
         humanContribution === selectedSurprise.prompt.trim()
           ? `Fuentes iniciales descubiertas por la ruleta: ${selectedSurprise.sources
               .map((source) => source.url)
               .join(", ")}.`
           : "Investiga en la web fuentes fiables y recientes antes de redactar cuando el tema incluya afirmaciones verificables.",
-        selectedContentType
-          ? `Tipo de contenido solicitado: ${selectedContentType.instruction}.`
-          : "Elige el tipo de contenido que mejor sirva a la idea.",
-        selectedFocus
-          ? `Enfoque editorial solicitado: ${selectedFocus.instruction}.`
-          : "Elige el enfoque y el tono que mejor sirvan a la idea y a una lectura web.",
+        "Elige el formato, el enfoque y el tono que mejor sirvan a la idea y a una lectura web.",
         "Convierte la idea en una publicación completa, autónoma y lista para revisar antes de enviarla a WordPress.",
         "Respeta la información proporcionada. No inventes experiencias personales, citas, cifras, resultados ni fuentes.",
         "Incluye enlaces a las fuentes consultadas cuando aporten hechos, datos o contexto reciente.",
       ]
         .filter(Boolean)
         .join(" ");
-      const visualBrief = [
-        `Publicación editorial sobre: ${humanContribution}`,
-        selectedContentType?.label || "Formato decidido por la IA",
-        selectedFocus?.label || "Enfoque decidido por la IA",
-        "Portada tipo thumbnail para YouTube y redes sociales, con titular breve integrado y estética techy desenfadada",
-      ].join(" · ");
+      const visualBrief = `Publicación sobre programación e inteligencia artificial: ${humanContribution}`;
 
       workflowAbortRef.current?.abort();
       const workflowController = new AbortController();
@@ -635,7 +549,6 @@ export function ArticleGenerator() {
       setLiveArticleHtml("");
       setLiveCoverDirection("");
       setCover(null);
-      coverVariantRef.current = 0;
       setIsRefreshingCover(false);
       setCoverPrompt(visualBrief);
       setCoverError("");
@@ -751,7 +664,6 @@ export function ArticleGenerator() {
         setState("success");
         trackStep("article_generated", {
           twist: twist?.id ?? "none",
-          answers: String(answeredQuestions.length),
         });
 
         if (!isEditor) {
@@ -769,7 +681,7 @@ export function ArticleGenerator() {
               body: JSON.stringify({
                 action: "cover",
                 cover_source: "auto",
-                cover_variant: 0,
+                cover_avoid: readRecentCovers(),
                 input_as_text: generatedCoverPrompt,
                 cover_prompt: generatedCoverPrompt,
               }),
@@ -787,6 +699,7 @@ export function ArticleGenerator() {
             throw new Error("La respuesta no incluyó una portada.");
           }
           setCover(coverData.cover);
+          rememberCover(coverData.cover);
           setResultMessage(
             coverData.message ||
               "La pieza está lista para que tomes la decisión final."
@@ -824,13 +737,9 @@ export function ArticleGenerator() {
       }
     },
     [
-      answers,
       ideaSource,
       isDiscoveringIdea,
       isEditor,
-      pinnedTwist,
-      selectedContentType,
-      selectedFocus,
       selectedSurprise,
       state,
       topic,
@@ -842,13 +751,6 @@ export function ArticleGenerator() {
       if (!coverPrompt || isRefreshingCover) return;
       if (publishState === "published" || publishState === "publishing" || communityState === "reviewing") return;
       trackStep("cover_requested", { source });
-      const coverVariant =
-        source === "generated"
-          ? coverVariantRef.current + 1
-          : coverVariantRef.current;
-      if (source === "generated") {
-        coverVariantRef.current = coverVariant;
-      }
       workflowAbortRef.current?.abort();
       const coverController = new AbortController();
       workflowAbortRef.current = coverController;
@@ -865,7 +767,7 @@ export function ArticleGenerator() {
             body: JSON.stringify({
               action: "cover",
               cover_source: source,
-              cover_variant: coverVariant,
+              cover_avoid: readRecentCovers(),
               input_as_text: coverPrompt,
               cover_prompt: coverPrompt,
             }),
@@ -885,6 +787,7 @@ export function ArticleGenerator() {
           throw new Error("La respuesta no incluyó una portada utilizable.");
         }
         setCover(data.cover);
+        rememberCover(data.cover);
         trackStep("cover_generated", { source });
         setPublishState("idle");
         setPublishedLink(null);
@@ -1118,8 +1021,6 @@ ${article}
     setIsSpinning(false);
     setSelectedSurprise(null);
     setIsWritingOwn(false);
-    setAnswers([]);
-    setIngredient("");
     setLandedTerritory(null);
     setLandedTwist(null);
     setTopic("");
@@ -1186,11 +1087,6 @@ ${article}
       ? { label: "Borrador listo para revisar", color: "#ffca3a", pulse: false }
       : { label: "Listo para crear", color: "#50c8a8", pulse: false };
 
-  const directionSummary =
-    [selectedContentType?.label, selectedFocus?.label]
-      .filter(Boolean)
-      .join(" · ") || "Automático";
-
   const articleTitle =
     article.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]*>/g, "").trim() ||
     topic.trim();
@@ -1254,16 +1150,6 @@ ${article}
             discovering={isDiscoveringIdea}
             landedTerritory={landedTerritory}
             landedTwist={landedTwist}
-            pinnedTerritory={pinnedTerritory}
-            pinnedTwist={pinnedTwist}
-            onPinTerritory={(index) =>
-              setPinnedTerritory((current) => (current === index ? null : index))
-            }
-            onPinTwist={(index) =>
-              setPinnedTwist((current) => (current === index ? null : index))
-            }
-            ingredient={ingredient}
-            onIngredientChange={setIngredient}
             onSpin={() => void spinWheel()}
             onWriteOwn={writeOwnIdea}
             elapsedSeconds={ideaElapsedSeconds}
@@ -1287,15 +1173,6 @@ ${article}
                 if (!selectedSurprise) setIdeaSource("manual");
                 setError("");
               }}
-              answers={answers}
-              onAnswer={(index, value) =>
-                setAnswers((current) => {
-                  const next = [...current];
-                  next[index] = value;
-                  return next;
-                })
-              }
-              pinnedTwistTitle={pinnedTwist === null ? null : IDEA_TWISTS[pinnedTwist].title}
               onSubmit={handleSubmit}
               onRespin={() => {
                 document.getElementById("ruleta")?.scrollIntoView({ behavior: "smooth" });
@@ -1316,62 +1193,6 @@ ${article}
               draftSaved={draftSaved && !isPublished}
               onDeleteDraft={startOver}
               deleteDisabled={publishState === "publishing" || communityState === "reviewing"}
-              directionSummary={directionSummary}
-              direction={
-                <>
-                <fieldset>
-                  <legend className="font-mono text-[.65rem] uppercase tracking-[.12em] text-white/45">
-                    Formato
-                  </legend>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {CONTENT_TYPES.map((option) => {
-                      const isSelected = selectedContentTypeId === option.id;
-                      return (
-                        <button
-                          key={option.id}
-                          type="button"
-                          aria-pressed={isSelected}
-                          onClick={() =>
-                            setSelectedContentTypeId((current) =>
-                              current === option.id ? null : option.id
-                            )
-                          }
-                          className={`editorial-option ${isSelected ? "is-selected" : ""}`}
-                        >
-                          {option.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </fieldset>
-
-                <fieldset>
-                  <legend className="font-mono text-[.65rem] uppercase tracking-[.12em] text-white/45">
-                    Tono
-                  </legend>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {EDITORIAL_FOCUSES.map((option) => {
-                      const isSelected = selectedFocusId === option.id;
-                      return (
-                        <button
-                          key={option.id}
-                          type="button"
-                          aria-pressed={isSelected}
-                          onClick={() =>
-                            setSelectedFocusId((current) =>
-                              current === option.id ? null : option.id
-                            )
-                          }
-                          className={`editorial-option ${isSelected ? "is-selected" : ""}`}
-                        >
-                          {option.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </fieldset>
-                </>
-              }
               error={
                 state === "error" ? (
                   <p ref={errorRef} role="alert" className="mt-4 border-l-4 border-[#ff5c35] pl-4 text-sm font-semibold">

@@ -7,7 +7,7 @@
 Experimento en Next.js 15 que convierte ideas sobre tecnología, IA y desarrollo web en artículos editables. Los visitantes pueden exportarlos o, cuando la publicación comunitaria está habilitada, firmarlos y enviarlos a una revisión automática antes de publicarlos en El Salto Web. Las rutas de ChatKit siguen disponibles para embebidos opcionales.
 
 ## Estado actual
-- La experiencia combina una idea propia, tres ejemplos iniciales o una ruleta con seis territorios editoriales.
+- La portada ofrece dos caminos, sin cuestionarios: girar la ruleta (seis tipos de pieza × seis formas de contarla) o proponer una publicación propia. Los temas son de programación e inteligencia artificial.
 - El resultado es un borrador de artículo que puede editarse y revisarse. El texto se guarda localmente en el navegador; ni la portada ni las credenciales se guardan en el borrador local.
 - `/api/article-stream` genera el artículo en directo, y `/api/workflow` lo finaliza. La portada es opcional para visitantes y automática para editores. Se puede generar con `gpt-image-2` o buscar en Unsplash si está configurado.
 - La interfaz permite regenerar la portada, buscar una alternativa en Unsplash y revisar toda la pieza antes de decidir.
@@ -53,7 +53,7 @@ Notas rápidas:
 
 ## Puesta en marcha
 1) Instala dependencias: `npm install`.
-2) Arranca en local: `npm run dev` y abre `http://localhost:3000`; gira la ruleta (tipo de pieza × vuelta de tuerca), responde a las dos preguntas de la IA y crea la publicación.
+2) Arranca en local: `npm run dev` y abre `http://localhost:3000`; gira la ruleta o propón una publicación y créala.
 3) Build de producción: `npm run build`. Añade tu dominio al allowlist de OpenAI si vas a usar ChatKit en producción.
 
 ## Medición de la activación (fase 1)
@@ -65,17 +65,17 @@ Notas rápidas:
 
 Los eventos contienen valores de una lista cerrada (origen de la idea, estado y categoría de rechazo, no el motivo en texto libre). No incluyen argumentos escritos, artículos, nombres, enlaces, credenciales ni direcciones IP de los visitantes; el identificador aleatorio del embudo dura solo mientras la página está abierta. El seguimiento del embudo excluye a editores y respeta DNT/GPC; no es una medición de usuarios únicos entre recargas. Como cualquier telemetría de cliente, es orientativa y no una fuente de verdad contable. Las visitas de Vercel se miden por separado.
 
-Prueba los eventos con `npm run test:funnel` (Node 22+). No publiques nada en WordPress para probar el embudo: utiliza un entorno de prueba o respuestas simuladas.
+Prueba los eventos con `npm run test:funnel` y la dirección de portadas con `npm run test:covers` (Node 22+). No publiques nada en WordPress para probar el embudo: utiliza un entorno de prueba o respuestas simuladas.
 
 ## Flujo de generación y publicación
 - La UI envía primero el briefing con `action: "article"` a `/api/workflow?key=<PUBLIC_EXPERIMENT_KEY>`.
 - `generateEditorialPackage` usa Structured Outputs para devolver el HTML y un `cover_prompt` derivados de la misma escena y aportación humana.
 - La UI muestra el plan y solicita después la portada con `action: "cover"`, sin bloquear la lectura.
-- `generateAiCover` solicita a `gpt-image-2` una portada horizontal WebP con ese `cover_prompt`; `searchUnsplashCover` reutiliza la misma dirección como alternativa opcional.
+- `generateAiCover` solicita a `gpt-image-2` una portada horizontal WebP con la escena de `cover_prompt` y uno de los estilos de `lib/cover-art.ts`, evitando los últimos usados en ese navegador; `searchUnsplashCover` busca con la línea `BUSCAR FOTO` de la misma dirección.
 - Después de la revisión, `/api/publish` crea el post con estado `draft` o `publish`.
 
 ## Personalización
-- Ajusta el prompt `EDITORIAL_PACKAGE_PROMPT` y los estilos inline en `app/api/workflow/route.ts` (mantén en sync con `.ia-generated` en `app/globals.css`).
+- Ajusta el prompt en `lib/editorial-generation.ts`, los temas de la ruleta en `lib/idea-discovery.ts`, los estilos de portada en `lib/cover-art.ts` y los estilos inline en `lib/wordpress-article.ts` (mantén en sync con `.ia-generated` en `app/globals.css`).
 - Cambia categoría/estado de WordPress en `publishToWordPress` y en `app/api/publish/route.ts`.
 - Modifica el copy/estados del formulario en `components/ArticleGenerator.tsx`.
 - Si usas el widget de ChatKit, personaliza tema y prompts en `lib/config.ts` y los handlers en `components/ChatKitPanel.tsx`.
